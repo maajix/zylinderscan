@@ -15,7 +15,7 @@
     <string name="pill_more_frames_hint">noch %1$d Bilder</string>
     <string name="pill_analysing">Analyse</string>
     <string name="hint_tap">Tippe auf das Schloss</string>
-    <string name="hint_tap_detail">aus ca. 30 cm</string>
+    <string name="hint_tap_detail">aus ca. %1$d cm</string>
     <string name="hint_lower">Etwas tiefer</string>
     <string name="hint_higher">Etwas höher</string>
     <string name="hint_closer">Näher ran</string>
@@ -55,7 +55,7 @@
     <string name="counter_description">%1$d von %2$d Bildern</string>
 
     <string name="help_title">So wird gescannt</string>
-    <string name="help_text">1. Links neben der Tür beginnen, sodass die linke Rosette im Bild ist.\n2. Auslöser tippen und langsam um die Türkante schwenken: über den Stulp mit der Schraube bis zur rechten Rosette.\n3. Die Draufsicht unten füllt sich mit dem Schwenk. Die Aufnahme endet von selbst.\n\nAbstand 25–35 cm, Schraubenkopf und Rosetten gut ausgeleuchtet.</string>
+    <string name="help_text">1. Links neben der Tür beginnen, sodass die linke Rosette im Bild ist.\n2. Im Bild aufs Schloss tippen. Erst danach lässt sich der Scan starten.\n3. Auslöser tippen und langsam um die Türkante schwenken: über den Stulp mit der Schraube bis zur rechten Rosette. Den Punkt im Ring halten und dem Hinweis oben folgen.\n4. Die Draufsicht unten füllt sich mit dem Schwenk. Die Aufnahme endet von selbst.\n\nAbstand 25–35 cm, Schraubenkopf und Rosetten gut ausgeleuchtet.</string>
 
     <string name="screw_chip">⌀ %1$s mm</string>
     <string name="screw_chip_description">Schraubenkopf %1$s Millimeter, ändern</string>

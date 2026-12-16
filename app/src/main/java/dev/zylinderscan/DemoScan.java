@@ -28,6 +28,7 @@ final class DemoScan {
     private static final long DEMO_SWEEP_MS = 8_000;
     private static final int DEMO_FRAMES = 47;
 
+    private static final float TARGET_CM = (float) (ScanGuide.TARGET_DISTANCE_M * 100);
     private final Activity activity;
     private final ScanScreen screen;
     private final Store store = new Store();
@@ -84,7 +85,7 @@ final class DemoScan {
             case "guide-high" -> recording(new ScanScreen.Sweep(0.4f, 0.42f, 1, 16, false, false), ScanGuide.Hint.LOWER,
                     0, -0.23f, 1);
             case "guide-far" -> recording(new ScanScreen.Sweep(0.45f, 0.47f, 1, 18, false, false), ScanGuide.Hint.CLOSER,
-                    0, 0, 30 / 42f);
+                    0, 0, TARGET_CM / 42f);
             case "guide-ok" -> recording(new ScanScreen.Sweep(0.55f, 0.58f, 1, 22, false, false), ScanGuide.Hint.OK,
                     0, 0, 1);
             case "guide-edge" -> recording(new ScanScreen.Sweep(0.62f, 0.64f, 1, 25, false, false), ScanGuide.Hint.CENTER,
@@ -101,11 +102,11 @@ final class DemoScan {
         }
     }
 
-    /** A recording with the guide showing one hint; the lock at ndc (x, y), ringScale = 30 cm / distance. */
+    /** A recording with the guide showing one hint; the lock at ndc (x, y), ringScale = target distance / distance. */
     private void recording(ScanScreen.Sweep sweep, ScanGuide.Hint hint, float x, float y, float ringScale) {
         screen.setAnchored(true);
         ScanGuide.Side side = ScanGuide.side(true, x, y);
-        screen.showRecording(sweep, new ScanScreen.Guide(hint, Math.round(30 / ringScale), side));
+        screen.showRecording(sweep, new ScanScreen.Guide(hint, Math.round(TARGET_CM / ringScale), side));
         screen.aim().show(new AimView.State(true, true, x, y, ringScale, hint));
     }
 
@@ -113,7 +114,7 @@ final class DemoScan {
     void aimTap() {
         screen.setAnchored(true);
         screen.aim().show(new AimView.State(true, true, 0, 0, 1, ScanGuide.Hint.OK));
-        screen.showAim(new ScanScreen.Guide(ScanGuide.Hint.OK, 30, ScanGuide.Side.LEFT));
+        screen.showAim(new ScanScreen.Guide(ScanGuide.Hint.OK, Math.round(TARGET_CM), ScanGuide.Side.LEFT));
     }
 
     void startScan() {

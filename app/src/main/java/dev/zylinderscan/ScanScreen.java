@@ -104,6 +104,13 @@ final class ScanScreen {
     private final TextView tableCapture;
     private final TextView tableDate;
     private final View control;
+    private final TextView controlWide;
+    // Large font scales: "Kontrollbild" sits below the button row when it does not fit next to "Neu scannen".
+    private boolean controlShown;
+    private boolean controlStacked;
+    private Runnable tableFit;
+    /** Target distance of the scan guide in cm, shown in the pill. */
+    private static final int TARGET_CM = (int) Math.round(ScanGuide.TARGET_DISTANCE_M * 100);
     private final View viewer;
     private final ImageView viewerImage;
     private final TextView viewerSaved;
@@ -170,6 +177,7 @@ final class ScanScreen {
         tableCapture = find(R.id.table_capture);
         tableDate = find(R.id.table_date);
         control = find(R.id.control);
+        controlWide = find(R.id.control_wide);
         viewer = find(R.id.viewer);
         viewerImage = find(R.id.viewer_image);
         viewerSaved = find(R.id.viewer_saved);
@@ -212,12 +220,14 @@ final class ScanScreen {
         find(R.id.share).setOnClickListener(view -> listener.onShare(
                 entry == null || history.store() == null ? null : history.store().shareUri(entry)));
         control.setOnClickListener(view -> openControlImage());
+        controlWide.setOnClickListener(view -> openControlImage());
+        control.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> control.post(this::fitControl));
         find(R.id.viewer_close).setOnClickListener(view -> closeControlImage());
 
         // Re-check after every layout: the pill's free width is only known once it is laid out.
         pill.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> pill.post(this::fitPill));
         keepTitleWhole(find(R.id.sheet_header), find(R.id.sheet_title));
-        fitTableLabels(find(R.id.table));
+        fitTable(find(R.id.table));
 
         applyInsets(find(R.id.root));
         updateChip();
@@ -440,7 +450,9 @@ final class ScanScreen {
         tableDate.setText(new SimpleDateFormat("dd.MM.yyyy", Locale.GERMANY).format(new Date(e.createdAt())));
         viewerImage.setImageBitmap(overlay);
         viewerSaved.setText(activity.getString(R.string.saved, e.name()));
-        control.setVisibility(overlay == null ? View.INVISIBLE : View.VISIBLE);
+        showControl(overlay != null);
+        // New values in cells of the same width: the table layout does not change, so fit again here.
+        if (tableFit != null) sheetScroll.post(tableFit);
         sheetScroll.scrollTo(0, 0);
     }
 
@@ -455,6 +467,24 @@ final class ScanScreen {
                 innerLeft ? inner : outer, tenths(left), innerLeft ? outer : inner, tenths(right)));
         // The total uses the shown (rounded) values so the numbers add up.
         tableTotal.setText(activity.getString(R.string.value_mm, tenths(left + right)));
+        if (tableFit != null) sheetScroll.post(tableFit);
+    }
+
+    /** "Kontrollbild" in the button row, or below it when it would break there; INVISIBLE keeps share on the right. */
+    private void showControl(boolean shown) {
+        controlShown = shown;
+        control.setVisibility(shown && !controlStacked ? View.VISIBLE : View.INVISIBLE);
+        controlWide.setVisibility(shown && controlStacked ? View.VISIBLE : View.GONE);
+    }
+
+    private void fitControl() {
+        TextView button = (TextView) control;
+        int available = button.getWidth() - button.getCompoundPaddingLeft() - button.getCompoundPaddingRight();
+        if (available <= 0) return;
+        boolean stacked = button.getPaint().measureText(button.getText().toString()) > available;
+        if (stacked == controlStacked) return;
+        controlStacked = stacked;
+        showControl(controlShown);
     }
 
     /** Storage for the history; the demo mode passes an in-memory one. */
@@ -543,13 +573,14 @@ final class ScanScreen {
     /** Guide hint in the pill: one icon, the hint in bold and an optional detail. */
     private void setGuidePill(Guide g, boolean recording, int framesMissing) {
         switch (g.hint()) {
-            case TAP -> setHintPill(LOOK_GLASS, R.drawable.ic_hint_tap, str(R.string.hint_tap), str(R.string.hint_tap_detail));
+            case TAP -> setHintPill(LOOK_GLASS, R.drawable.ic_hint_tap, str(R.string.hint_tap),
+                    activity.getString(R.string.hint_tap_detail, TARGET_CM));
             case LOWER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_down, str(R.string.hint_lower), null);
             case HIGHER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_up, str(R.string.hint_higher), null);
             case CLOSER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_closer, str(R.string.hint_closer),
-                    activity.getString(R.string.hint_distance, g.distanceCm(), 30));
+                    activity.getString(R.string.hint_distance, g.distanceCm(), TARGET_CM));
             case FARTHER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_farther, str(R.string.hint_farther),
-                    activity.getString(R.string.hint_distance, g.distanceCm(), 30));
+                    activity.getString(R.string.hint_distance, g.distanceCm(), TARGET_CM));
             case CENTER -> setHintPill(LOOK_YELLOW, switch (g.side()) {
                 case LEFT -> R.drawable.ic_hint_left;
                 case RIGHT -> R.drawable.ic_hint_right;
@@ -699,33 +730,50 @@ final class ScanScreen {
         });
     }
 
-    /** Large font scales: the small caps labels of the table shrink together instead of breaking ("GESAM/T"). */
-    private static void fitTableLabels(ViewGroup table) {
+    /**
+     * Large font scales: the small caps labels of the table shrink together instead of breaking ("GESAM/T"); the
+     * values wrap only between words, and a word that does not fit its cell ("65,6 mm", "16.12.2026") shrinks
+     * all values together.
+     */
+    private void fitTable(ViewGroup table) {
         List<TextView> labels = new ArrayList<>();
+        List<TextView> values = new ArrayList<>();
         for (int i = 0; i < table.getChildCount(); i++) {
-            if (table.getChildAt(i) instanceof ViewGroup cell && cell.getChildAt(0) instanceof TextView label) {
+            if (table.getChildAt(i) instanceof ViewGroup cell && cell.getChildAt(0) instanceof TextView label
+                    && cell.getChildAt(1) instanceof TextView value) {
                 labels.add(label);
+                values.add(value);
             }
         }
         if (labels.isEmpty()) return;
-        float base = labels.get(0).getTextSize();
+        float labelBase = labels.get(0).getTextSize();
+        float valueBase = values.get(0).getTextSize();
         Paint paint = new Paint();
-        table.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> table.post(() -> {
-            float scale = 1;
-            for (TextView label : labels) {
-                View cell = (View) label.getParent();
-                int available = cell.getWidth() - cell.getPaddingLeft() - cell.getPaddingRight();
-                if (available <= 0) return;
-                CharSequence text = label.getTransformationMethod() == null ? label.getText()
-                        : label.getTransformationMethod().getTransformation(label.getText(), label);
-                paint.set(label.getPaint());
-                paint.setTextSize(base);
-                scale = Math.min(scale, available / paint.measureText(text.toString()));
+        tableFit = () -> {
+            fitTogether(labels, labelBase, paint, false);
+            fitTogether(values, valueBase, paint, true);
+        };
+        table.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> table.post(tableFit));
+    }
+
+    /** One text size for all views: each text (byWord: each word, split at normal spaces) fits its cell's width. */
+    private static void fitTogether(List<TextView> views, float base, Paint paint, boolean byWord) {
+        float scale = 1;
+        for (TextView view : views) {
+            View cell = (View) view.getParent();
+            int available = cell.getWidth() - cell.getPaddingLeft() - cell.getPaddingRight() - 1;
+            if (available <= 0) return;
+            CharSequence text = view.getTransformationMethod() == null ? view.getText()
+                    : view.getTransformationMethod().getTransformation(view.getText(), view);
+            paint.set(view.getPaint());
+            paint.setTextSize(base);
+            for (String part : byWord ? text.toString().split(" ") : new String[]{text.toString()}) {
+                if (!part.isEmpty()) scale = Math.min(scale, available / paint.measureText(part));
             }
-            float size = base * scale;
-            if (Math.abs(labels.get(0).getTextSize() - size) < 0.5f) return;
-            for (TextView label : labels) label.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
-        }));
+        }
+        float size = base * scale;
+        if (Math.abs(views.get(0).getTextSize() - size) < 0.5f) return;
+        for (TextView view : views) view.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
     }
 
     private static GradientDrawable oval(int color) {
