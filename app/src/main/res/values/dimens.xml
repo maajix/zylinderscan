@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="content_max_width">600dp</dimen>
+    <dimen name="pill_top_gap">12dp</dimen>
+    <!-- Bottom stack over the camera: controls, then the guide card above them. -->
+    <dimen name="controls_bottom_gap">24dp</dimen>
+    <dimen name="controls_height">80dp</dimen>
+    <dimen name="stack_gap">14dp</dimen>
+    <dimen name="guide_width">224dp</dimen>
+    <dimen name="guide_height">112dp</dimen>
+    <!-- The result sheet keeps the pill visible above it. -->
+    <dimen name="sheet_top_gap">60dp</dimen>
+</resources>

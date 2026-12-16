@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Base.Theme.ZylinderScan" parent="android:Theme.Material.Light.NoActionBar">
+        <!-- The camera runs behind the navigation bar: light icons in both modes. -->
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <style name="Theme.ZylinderScan" parent="Base.Theme.ZylinderScan">
+        <item name="android:colorPrimary">@color/primary</item>
+        <item name="android:colorAccent">@color/primary</item>
+        <item name="android:colorControlActivated">@color/primary</item>
+        <item name="android:colorBackground">@color/surface</item>
+        <item name="android:textColorPrimary">@color/on_surface</item>
+        <item name="android:textColorSecondary">@color/on_surface_variant</item>
+        <item name="android:textColorHighlight">@color/primary_container</item>
+        <item name="android:windowBackground">@color/camera_background</item>
+        <!-- Edge to edge: transparent bars, light status icons over the camera image. -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

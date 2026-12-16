@@ -1,0 +1,445 @@
+package dev.zylinderscan;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Measures the cylinder from a scan: screw-head centre on the faceplate (zero point, scale reference)
+ * to the outer face of the rosette on each side, along the cylinder axis.
+ * Pure Java (no android.*) so it runs in host tests.
+ *
+ * Pipeline: edge maps per frame; screw heads as circles grouped across frames and refined as 3D circles;
+ * a coarse axis from gravity and the faceplate normal; on each side a plane sweep finds the rosette rim and
+ * picks the outer face (not the door contact, not the knob); both rims are refined as 3D circles; the axis is the
+ * combined rosette normal; distances are scaled by the known screw-head diameter.
+ */
+final class CylinderAnalyzer {
+    /** A circle in anchor coordinates (metres, ARCore scale). */
+    record Circle3(double[] center, double[] normal, double radius) {}
+
+    /**
+     * Result. left/right are as seen by a person facing the faceplate with gravity up.
+     * leftMm/rightMm: screw-centre to outer face along the axis, scaled by the screw reference.
+     * arcoreLeftMm/arcoreRightMm: the same distances in raw ARCore metric scale (diagnostic).
+     * scale: millimetres per ARCore millimetre (screw reference / measured screw diameter).
+     */
+    record Measurement(boolean ok, String failure, double leftMm, double rightMm,
+            double arcoreLeftMm, double arcoreRightMm, double scale,
+            Circle3 screw, Circle3 leftFace, Circle3 rightFace, double[] axis,
+            int overviewFrame, String diagnostics) {
+        static Measurement failed(String reason, String diagnostics) {
+            return new Measurement(false, reason, Double.NaN, Double.NaN, Double.NaN, Double.NaN, Double.NaN,
+                    null, null, null, null, -1, diagnostics);
+        }
+    }
+
+    private record ScrewFit(CircleFit.Result fit, int observations) {}
+
+    /** Optional debug sink for host tools; null on the device. */
+    static java.io.PrintStream debug;
+
+    private CylinderAnalyzer() {}
+
+    static Measurement analyze(List<ScanFrame> frames, double screwDiameterMm) {
+        StringBuilder diag = new StringBuilder();
+        try {
+            return run(frames, screwDiameterMm, diag);
+        } catch (RuntimeException e) {
+            return Measurement.failed("Auswertung fehlgeschlagen (" + e.getClass().getSimpleName() + ").",
+                    diag + " exception=" + e);
+        }
+    }
+
+    private static Measurement run(List<ScanFrame> frames, double screwDiameterMm, StringBuilder diag) {
+        if (frames.size() < 8) {
+            return Measurement.failed("Zu wenige Bilder. Scanne erneut und schwenke langsam von einer Türseite zur anderen.", "");
+        }
+        if (!(screwDiameterMm > 0)) return Measurement.failed("Schraubenkopfdurchmesser fehlt.", "");
+        // Synthetic tests: 1280 px wide frames keep errors below 0.3 mm, 960 px reach 0.6 mm, 640 px cannot find the screw.
+        if (frames.get(0).width < MIN_FRAME_WIDTH) {
+            return Measurement.failed(fmt("Die Kamera liefert nur %dx%d Bildpunkte; für eine millimetergenaue Messung sind mindestens 1280x720 nötig.",
+                    frames.get(0).width, frames.get(0).height), "");
+        }
+        double[] g = gravity(frames);
+        if (g == null) return Measurement.failed("Der Scan enthält keine Schwerkraftrichtung.", "");
+
+        long tStart = System.nanoTime();
+        // Per-frame edges and screw candidates are independent: use all cores.
+        int n = frames.size();
+        EdgeMap[] edgeArr = new EdgeMap[n];
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        List<ScrewFinder.Candidate>[] candArr = new List[n];
+        java.util.stream.IntStream.range(0, n).parallel().forEach(i -> {
+            EdgeMap dense = EdgeMap.detect(frames.get(i), 3f);
+            candArr[i] = ScrewFinder.detect(frames.get(i), i, dense);
+            edgeArr[i] = dense.subsample(24000);
+        });
+        List<EdgeMap> edges = java.util.Arrays.asList(edgeArr);
+        List<List<ScrewFinder.Candidate>> candidates = java.util.Arrays.asList(candArr);
+        int candidateCount = 0;
+        for (List<ScrewFinder.Candidate> c : candidates) candidateCount += c.size();
+        long tEdges = System.nanoTime();
+        List<ScrewFinder.Track> tracks = ScrewFinder.track(frames, candidates, 4);
+        diag.append(fmt("frames=%d circleCandidates=%d screwTracks=%d", frames.size(), candidateCount, tracks.size()));
+        if (tracks.isEmpty()) {
+            return Measurement.failed("Stulpschraube nicht gefunden. Halte das Handy beim Überstreichen des Stulps 25–35 cm entfernt.", diag.toString());
+        }
+
+        List<ScrewFit> screws = new ArrayList<>();
+        for (ScrewFinder.Track t : tracks) {
+            CylinderAnalyzer.Circle3 init = ScrewFinder.initialCircle(frames, t);
+            List<ScanFrame> use = new ArrayList<>();
+            for (ScrewFinder.Candidate c : t.observations()) use.add(frames.get(c.frame()));
+            CircleFit.Result fit = CircleFit.refine(init, use, 96, new double[]{3, 2, 1.5, 1.5}, 4);
+            if (fit == null) continue;
+            double r = fit.circle().radius();
+            diag.append(fmt(" | screw frames=%d r=%.2fmm rms=%.2fpx", t.observations().size(), r * 1000, fit.rmsPx()));
+            if (r < 0.0025 || r > 0.0075 || fit.rmsPx() > 1.5) continue;
+            screws.add(new ScrewFit(fit, t.observations().size()));
+        }
+        if (screws.isEmpty()) {
+            return Measurement.failed("Stulpschraube nicht sicher erkannt. Scanne bei gutem Licht erneut.", diag.toString());
+        }
+        ScrewFit ref = screws.get(0);
+        for (ScrewFit s : screws) if (s.observations() > ref.observations()) ref = s;
+        double[] screwRef = ref.fit().circle().center();
+        double[] mRaw = towardCameras(frames, screwRef, ref.fit().circle().normal());
+        double[] n0 = Geo.unit(Geo.cross(g, mRaw));
+        double[] m0 = Geo.unit(Geo.cross(n0, g));
+        double[] up0 = Geo.cross(m0, n0);
+
+        long tScrews = System.nanoTime();
+        // Rosette candidates on both sides.
+        RosetteFinder.Track[] chosen = new RosetteFinder.Track[2];
+        List<List<RosetteFinder.Track>> sideTracks = new ArrayList<>();
+        List<List<Integer>> sideUse = new ArrayList<>();
+        for (int side = -1; side <= 1; side += 2) {
+            List<Integer> use = RosetteFinder.sideFrames(frames, screwRef, n0, m0, side);
+            sideUse.add(use);
+            if (use.size() < 3) {
+                return Measurement.failed("Zu wenige Bilder von der " + (side < 0 ? "linken" : "rechten")
+                        + " Türseite. Schwenke weiter um den Stulp herum.", diag + fmt(" | sideFrames=%d", use.size()));
+            }
+            List<RosetteFinder.Peak> peaks = RosetteFinder.sweep(frames, edges, use, screwRef, n0, up0, m0, side, 6000);
+            List<RosetteFinder.Track> grouped = RosetteFinder.group(peaks);
+            sideTracks.add(grouped);
+            if (debug != null) {
+                debug.printf(Locale.ROOT, "side %d frames=%d peaks=%d tracks=%d%n", side, use.size(), peaks.size(), grouped.size());
+                for (int i = 0; i < Math.min(8, grouped.size()); i++) {
+                    RosetteFinder.Track t = grouped.get(i);
+                    StringBuilder sb = new StringBuilder();
+                    for (RosetteFinder.Peak p : t.peaks) sb.append(String.format(Locale.ROOT, " %.0f:%.0f", p.s(), p.score()));
+                    debug.printf(Locale.ROOT, "  b=%.1f c=%.1f r=%.1f max=%.0f |%s%n", t.b, t.c, t.r, t.max, sb);
+                }
+            }
+        }
+        long tSweep = System.nanoTime();
+        // Heights of the faceplate screws along up0 (gravity up) relative to the reference screw, mm. The cylinder axis
+        // lies AXIS_ABOVE_MIN..MAX above the fixing screw; a lever-handle rosette pair (72-92 mm above the cylinder)
+        // fails this gate, so it can never be measured instead of the cylinder.
+        double[] screwB = new double[screws.size()];
+        for (int k = 0; k < screws.size(); k++) {
+            screwB[k] = Geo.dot(Geo.sub(screws.get(k).fit().circle().center(), screwRef), up0) * 1000;
+        }
+
+        // 1) Round rosettes on both sides on one gated axis.
+        List<RosetteFinder.Track[]> pairs = new ArrayList<>();
+        for (RosetteFinder.Track l : strong(sideTracks.get(0))) {
+            for (RosetteFinder.Track r : strong(sideTracks.get(1))) {
+                if (Math.abs(l.b - r.b) <= 6 && Math.abs(l.c - r.c) <= 6 && gated(0.5 * (l.b + r.b), screwB)) {
+                    pairs.add(new RosetteFinder.Track[]{l, r});
+                }
+            }
+        }
+        pairs.sort((x, y) -> Double.compare(y[0].max + y[1].max, x[0].max + x[1].max));
+        if (!pairs.isEmpty()) {
+            RosetteFinder.Track[] pick = pairs.get(0);
+            double top = pick[0].max + pick[1].max;
+            for (RosetteFinder.Track[] a : pairs) {
+                double db = 0.5 * (pick[0].b + pick[1].b) - 0.5 * (a[0].b + a[1].b);
+                if (a[0].max + a[1].max >= 0.5 * top && db > 30) pick = a;
+            }
+            chosen[0] = pick[0];
+            chosen[1] = pick[1];
+            diag.append(fmt(" | rosettePairs=%d axisB=%.1f", pairs.size(), 0.5 * (pick[0].b + pick[1].b)));
+        }
+
+        // 2) Per side: the chosen rosette, else an escutcheon or square rosette (straight vertical rims), else a
+        //    single gated round rosette.
+        Circle3[] faces = new Circle3[2];
+        boolean[] plate = new boolean[2];
+        PlateFinder.Lines[] plateLines = new PlateFinder.Lines[2];
+        double[] faceRms = new double[2], faceSigN = new double[2];
+        for (int k = 0; k < 2; k++) {
+            int side = k == 0 ? -1 : 1;
+            String name = side < 0 ? "linken" : "rechten";
+            List<ScanFrame> sideFrameList = new ArrayList<>();
+            for (int i : sideUse.get(k)) sideFrameList.add(frames.get(i));
+            RosetteFinder.Track rt = chosen[k];
+            if (rt == null) {
+                for (RosetteFinder.Track t : strong(sideTracks.get(k))) {
+                    if (gated(t.b, screwB) && (rt == null || t.max > rt.max)) rt = t;
+                }
+            }
+            // Round rosette first; it must cover most of its rim with a tight fit, else straight rims (plate).
+            String rosetteNote = "none";
+            if (rt != null) {
+                RosetteFinder.Track merged = new RosetteFinder.Track();
+                for (RosetteFinder.Track t : sideTracks.get(k)) {
+                    if (Math.abs(t.b - rt.b) < 6 && Math.abs(t.c - rt.c) < 6 && Math.abs(t.r - rt.r) < 3) {
+                        for (RosetteFinder.Peak p : t.peaks) merged.add(p);
+                    }
+                }
+                RosetteFinder.Peak outer = RosetteFinder.outerPeak(merged, side);
+                Circle3 c0 = outer == null ? null : RosetteFinder.toCircle(outer.s(), merged.b, merged.c, merged.r, screwRef, n0, up0, m0, side);
+                List<ScanFrame> fitFrames = c0 == null ? List.of() : faceFrames(frames, sideUse.get(k), c0);
+                CircleFit.Result fit = null;
+                if (fitFrames.size() >= 3) {
+                    c0 = fineSearch(c0, fitFrames, n0, side);
+                    fit = CircleFit.refine(c0, fitFrames, 180, new double[]{6, 4, 3, 2.5, 2.5}, 3, 0.0008);
+                }
+                double coverage = fit == null ? 0 : fit.used() / (180.0 * Math.max(1, fit.frames()));
+                if (fit != null) {
+                    rosetteNote = fmt("s0=%.1f r=%.2fmm frames=%d used=%d cover=%.2f rms=%.2fpx sigN=%.2fdeg", outer.s(),
+                            fit.circle().radius() * 1000, fit.frames(), fit.used(), coverage, fit.rmsPx(), fit.sigmaNormalDeg());
+                }
+                if (fit != null && coverage >= ROSETTE_MIN_COVERAGE && fit.rmsPx() <= ROSETTE_MAX_RMS) {
+                    faces[k] = fit.circle();
+                    faceRms[k] = fit.rmsPx();
+                    faceSigN[k] = fit.sigmaNormalDeg();
+                    diag.append(" | ").append(side < 0 ? "left" : "right").append(" rosette ").append(rosetteNote);
+                    continue;
+                }
+            }
+            List<PlateFinder.Lines> profile = PlateFinder.sweep(frames, edges, sideUse.get(k), screwRef, n0, up0, m0, side);
+            PlateFinder.Lines pl = PlateFinder.outer(profile);
+            if (pl != null && !plateGated(pl, screwB)) pl = null;
+            if (debug != null) {
+                StringBuilder sb = new StringBuilder();
+                for (PlateFinder.Lines x : profile) {
+                    if (x != null) sb.append(String.format(Locale.ROOT, " %.0f:%.0f(%.0f/%.0f)", x.s(), x.score(), x.c1(), x.c2()));
+                }
+                debug.printf(Locale.ROOT, "plate side %d:%s%n", side, sb);
+            }
+            PlateFinder.Plate fit = pl == null ? null : PlateFinder.refine(pl, sideFrameList, screwRef, n0, up0, m0, side, null);
+            if (fit == null) {
+                diag.append(" | ").append(side < 0 ? "left" : "right").append(" rejected rosette ").append(rosetteNote);
+                return Measurement.failed("Keine Rosette und kein Schutzbeschlag auf der " + name + " Türseite sicher erkannt.", diag.toString());
+            }
+            plate[k] = true;
+            plateLines[k] = new PlateFinder.Lines(fit.sMm(), fit.c1(), fit.c2(), fit.bLo() - 4, fit.bHi() + 4, pl.score());
+            faces[k] = new Circle3(fit.point(), fit.normal(), fit.halfWidthMm() / 1000);
+            faceRms[k] = fit.rmsPx();
+            faceSigN[k] = fit.sigmaNormalDeg();
+            diag.append(fmt(" | %s plate s0=%.1f s=%.2f width=%.1fmm b=%.0f..%.0f frames=%d used=%d rms=%.2fpx sigN=%.2fdeg (rosette %s)",
+                    side < 0 ? "left" : "right", pl.s(), fit.sMm(), 2 * fit.halfWidthMm(), fit.bLo(), fit.bHi(),
+                    fit.frames(), fit.used(), fit.rmsPx(), fit.sigmaNormalDeg(), rosetteNote));
+        }
+
+        long tFaces = System.nanoTime();
+        // Axis: face normals (both pointing right), plus the line through both rim centres when both are round.
+        // The formal normal sigma ignores systematic errors (a knob hiding part of the rim, a chamfer); inflate it
+        // with the fit rms so a clean, well-covered rim dominates.
+        double[] nl = orient(faces[0].normal(), n0), nr = orient(faces[1].normal(), n0);
+        double sl = Math.toRadians(Math.max(0.05, finite(faceSigN[0], 1)) * Math.max(1, faceRms[0] / 0.15));
+        double sr = Math.toRadians(Math.max(0.05, finite(faceSigN[1], 1)) * Math.max(1, faceRms[1] / 0.15));
+        double[] axisSum = Geo.add(Geo.scale(nl, 1 / (sl * sl)), Geo.scale(nr, 1 / (sr * sr)));
+        double[] line = Geo.sub(faces[1].center(), faces[0].center());
+        if (!plate[0] && !plate[1]) {
+            double sLine = Math.atan(0.001 / Math.max(Geo.norm(line), 1e-3));
+            axisSum = Geo.add(axisSum, Geo.scale(Geo.unit(line), 1 / (sLine * sLine)));
+        }
+        double[] axis = Geo.unit(axisSum);
+        double angleLR = Geo.angleDeg(nl, nr);
+        diag.append(fmt(" | angle(nL,nR)=%.2fdeg angle(axis,line)=%.2fdeg", angleLR, Geo.angleDeg(axis, line)));
+        if (angleLR > MAX_FACE_ANGLE_DEG) {
+            return Measurement.failed("Die beiden Beschläge sind nicht parallel erkannt. Scanne erneut.", diag.toString());
+        }
+        // Both faces are parallel to the door: refit with the common normal so a tilted single-side fit cannot shift
+        // its face along the axis.
+        for (int k = 0; k < 2; k++) {
+            int side = k == 0 ? -1 : 1;
+            double[] nk = Geo.scale(axis, Geo.dot(axis, faces[k].normal()) < 0 ? -1 : 1);
+            if (plate[k]) {
+                List<ScanFrame> sideFrameList = new ArrayList<>();
+                for (int i : sideUse.get(k)) sideFrameList.add(frames.get(i));
+                PlateFinder.Plate fixed = PlateFinder.refine(plateLines[k], sideFrameList, screwRef, n0, up0, m0, side, axis);
+                if (fixed != null) {
+                    diag.append(fmt(" | %s fixed shift=%.3fmm rms=%.2fpx", k == 0 ? "left" : "right",
+                            Geo.dot(axis, Geo.sub(fixed.point(), faces[k].center())) * 1000, fixed.rmsPx()));
+                    faces[k] = new Circle3(fixed.point(), nk, fixed.halfWidthMm() / 1000);
+                }
+                continue;
+            }
+            Circle3 seed = new Circle3(faces[k].center(), nk, faces[k].radius());
+            List<ScanFrame> ff = faceFrames(frames, sideUse.get(k), seed);
+            CircleFit.Result fixed = ff.size() < 3 ? null : CircleFit.refine(seed, ff, 180, new double[]{3, 2.5, 2.5}, 3, 0.0008, true);
+            if (fixed != null) {
+                diag.append(fmt(" | %s fixed shift=%.3fmm rms=%.2fpx", k == 0 ? "left" : "right",
+                        Geo.dot(axis, Geo.sub(fixed.circle().center(), faces[k].center())) * 1000, fixed.rmsPx()));
+                faces[k] = fixed.circle();
+            }
+        }
+
+        // Reference screw: below the cylinder axis by the gate, and of all such screws the one whose ARCore-scale head
+        // size is closest to the entered diameter (other faceplate screws may be smaller or larger).
+        double axisB = Double.NaN, plateLo = -1e9, plateHi = 1e9;
+        int round = 0;
+        for (int k = 0; k < 2; k++) {
+            if (!plate[k]) {
+                double b = Geo.dot(Geo.sub(faces[k].center(), screwRef), up0) * 1000;
+                axisB = round == 0 ? b : 0.5 * (axisB + b);
+                round++;
+            } else {
+                plateLo = Math.max(plateLo, plateLines[k].bLo());
+                plateHi = Math.min(plateHi, plateLines[k].bHi());
+            }
+        }
+        ScrewFit screw = null;
+        double bestKey = Double.MAX_VALUE;
+        for (int k = 0; k < screws.size(); k++) {
+            boolean ok = round > 0 ? axisB - screwB[k] >= AXIS_ABOVE_MIN && axisB - screwB[k] <= AXIS_ABOVE_MAX
+                    : screwB[k] >= plateLo - AXIS_ABOVE_MAX && screwB[k] <= plateHi - AXIS_ABOVE_MIN;
+            if (!ok) continue;
+            double key = Math.abs(2000 * screws.get(k).fit().circle().radius() - screwDiameterMm) / screwDiameterMm;
+            if (key < bestKey) {
+                bestKey = key;
+                screw = screws.get(k);
+            }
+        }
+        if (screw == null) {
+            return Measurement.failed("Stulpschraube unterhalb des Zylinders nicht gefunden. Filme den Stulp vollständig.", diag.toString());
+        }
+        double[] sc = screw.fit().circle().center();
+        double[] toScrew = Geo.sub(sc, faces[0].center());
+        double screwAxisDist = Geo.norm(Geo.sub(toScrew, Geo.scale(axis, Geo.dot(toScrew, axis))));
+        double arLeft = Geo.dot(axis, Geo.sub(sc, faces[0].center())) * 1000;
+        double arRight = Geo.dot(axis, Geo.sub(faces[1].center(), sc)) * 1000;
+        double scale = screwDiameterMm / (2000 * screw.fit().circle().radius());
+        double left = arLeft * scale, right = arRight * scale;
+        diag.append(fmt(" | screwAxisDist=%.1fmm scale=%.4f arcore=%.2f/%.2f", screwAxisDist * 1000, scale, arLeft, arRight));
+        long tEnd = System.nanoTime();
+        diag.append(fmt(" | ms edges=%d screws=%d sweep=%d faces=%d refit=%d", (tEdges - tStart) / 1000000, (tScrews - tEdges) / 1000000,
+                (tSweep - tScrews) / 1000000, (tFaces - tSweep) / 1000000, (tEnd - tFaces) / 1000000));
+        if (scale < 0.85 || scale > 1.15) {
+            return Measurement.failed(fmt("Schraubenmaßstab unplausibel (%.0f %% Abweichung). Prüfe den Schraubenkopfdurchmesser.",
+                    Math.abs(scale - 1) * 100), diag.toString());
+        }
+        if (left < 5 || right < 5 || left > 150 || right > 150) {
+            return Measurement.failed("Maße unplausibel. Scanne erneut.", diag.toString());
+        }
+        int overview = overviewFrame(frames, m0, sc, faces);
+        return new Measurement(true, null, left, right, arLeft, arRight, scale, screw.fit().circle(),
+                faces[0], faces[1], axis, overview, diag.toString());
+    }
+
+    /** Cylinder axis height above the fixing screw (gravity up), mm. */
+    static final double AXIS_ABOVE_MIN = 8, AXIS_ABOVE_MAX = 75;
+    static final int MIN_FRAME_WIDTH = 1200;
+    /** A real round rosette shows most of its rim (a knob hides some); spurious circles from straight plate rims do not. */
+    static final double ROSETTE_MIN_COVERAGE = 0.5, ROSETTE_MAX_RMS = 1.0;
+    /** Both fittings sit on the parallel door faces. */
+    static final double MAX_FACE_ANGLE_DEG = 3;
+
+    private static boolean gated(double axisB, double[] screwB) {
+        for (double b : screwB) if (axisB - b >= AXIS_ABOVE_MIN && axisB - b <= AXIS_ABOVE_MAX) return true;
+        return false;
+    }
+
+    /** A plate must reach the height band above some screw where a cylinder can sit. */
+    private static boolean plateGated(PlateFinder.Lines pl, double[] screwB) {
+        for (double b : screwB) if (pl.bHi() >= b + AXIS_ABOVE_MIN && pl.bLo() <= b + AXIS_ABOVE_MAX) return true;
+        return false;
+    }
+
+    private static List<RosetteFinder.Track> strong(List<RosetteFinder.Track> tracks) {
+        double max = 0;
+        for (RosetteFinder.Track t : tracks) max = Math.max(max, t.max);
+        List<RosetteFinder.Track> out = new ArrayList<>();
+        for (RosetteFinder.Track t : tracks) if (t.max >= 0.25 * max) out.add(t);
+        return out;
+    }
+
+    /** Frames that see the rosette face from its outer side and not too obliquely. */
+    private static List<ScanFrame> faceFrames(List<ScanFrame> frames, List<Integer> use, Circle3 c) {
+        List<ScanFrame> out = new ArrayList<>();
+        for (int i : use) {
+            ScanFrame f = frames.get(i);
+            double[] toCam = Geo.unit(Geo.sub(f.center(), c.center()));
+            if (Geo.dot(toCam, c.normal()) < Math.cos(Math.toRadians(75))) continue;
+            double[] q = f.project(c.center());
+            if (q == null || !f.inside(q[0], q[1], 20)) continue;
+            out.add(f);
+        }
+        return out;
+    }
+
+    /** Small search over axial position and radius maximising edge support, before the least-squares fit. */
+    private static Circle3 fineSearch(Circle3 c0, List<ScanFrame> frames, double[] n0, int side) {
+        Circle3 best = c0;
+        double bestScore = -1;
+        for (double ds = -2.5; ds <= 2.5 + 1e-9; ds += 0.25) {
+            for (double dr = -2; dr <= 2 + 1e-9; dr += 0.5) {
+                Circle3 c = new Circle3(Geo.add(c0.center(), Geo.scale(n0, side * ds / 1000)), c0.normal(), c0.radius() + dr / 1000);
+                double score = CircleFit.support(c, frames, 90);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = c;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static int overviewFrame(List<ScanFrame> frames, double[] m0, double[] screw, Circle3[] faces) {
+        int best = -1;
+        double bestDot = -2;
+        for (int i = 0; i < frames.size(); i++) {
+            ScanFrame f = frames.get(i);
+            boolean ok = true;
+            for (double[] p : new double[][]{screw, faces[0].center(), faces[1].center()}) {
+                double[] q = f.project(p);
+                if (q == null || !f.inside(q[0], q[1], 10)) {
+                    ok = false;
+                    break;
+                }
+            }
+            double d = -Geo.dot(f.forward(), m0);
+            if (ok && d > bestDot) {
+                bestDot = d;
+                best = i;
+            }
+        }
+        return best >= 0 ? best : frames.size() / 2;
+    }
+
+    private static double[] gravity(List<ScanFrame> frames) {
+        double[] sum = new double[3];
+        int n = 0;
+        for (ScanFrame f : frames) {
+            if (f.up == null) continue;
+            sum = Geo.add(sum, f.up);
+            n++;
+        }
+        return n == 0 ? null : Geo.unit(sum);
+    }
+
+    private static double[] towardCameras(List<ScanFrame> frames, double[] point, double[] normal) {
+        double[] mean = new double[3];
+        for (ScanFrame f : frames) mean = Geo.add(mean, Geo.unit(Geo.sub(f.center(), point)));
+        return Geo.dot(mean, normal) >= 0 ? Geo.unit(normal) : Geo.scale(Geo.unit(normal), -1);
+    }
+
+    private static double[] orient(double[] v, double[] ref) {
+        return Geo.dot(v, ref) >= 0 ? Geo.unit(v) : Geo.scale(Geo.unit(v), -1);
+    }
+
+    private static double finite(double v, double fallback) {
+        return Double.isFinite(v) ? v : fallback;
+    }
+
+    private static String fmt(String f, Object... args) {
+        return String.format(Locale.ROOT, f, args);
+    }
+}

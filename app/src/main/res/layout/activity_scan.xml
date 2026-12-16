@@ -1,0 +1,495 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Camera first: full-screen preview, a status pill on top, the swing guide and shutter at the bottom.
+     After the capture the analysis card and then the result sheet (drawing paper) replace the controls. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/camera_background">
+
+    <android.opengl.GLSurfaceView
+        android:id="@+id/preview"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no" />
+
+    <!-- Demo builds only: a still scene instead of the camera. -->
+    <ImageView
+        android:id="@+id/backdrop"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:scaleType="centerCrop"
+        android:visibility="gone" />
+
+    <View
+        android:id="@+id/scrim_top"
+        android:layout_width="match_parent"
+        android:layout_height="128dp"
+        android:layout_gravity="top"
+        android:background="@drawable/scrim_top" />
+
+    <View
+        android:id="@+id/scrim_bottom"
+        android:layout_width="match_parent"
+        android:layout_height="320dp"
+        android:layout_gravity="bottom"
+        android:background="@drawable/scrim_bottom" />
+
+    <View
+        android:id="@+id/dim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/camera_dim"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:id="@+id/pill"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:accessibilityLiveRegion="polite"
+        android:background="@drawable/bg_glass"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:minHeight="32dp"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="6dp">
+
+        <View
+            android:id="@+id/pill_dot"
+            android:layout_width="14dp"
+            android:layout_height="14dp"
+            android:importantForAccessibility="no" />
+
+        <TextView
+            android:id="@+id/pill_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:fontFamily="sans-serif-medium"
+            android:textColor="@color/on_glass"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:id="@+id/pill_steps"
+            android:layout_width="wrap_content"
+            android:layout_height="14dp"
+            android:layout_marginStart="10dp"
+            android:gravity="center_vertical"
+            android:importantForAccessibility="no"
+            android:orientation="horizontal">
+
+            <View
+                android:layout_width="1dp"
+                android:layout_height="match_parent"
+                android:layout_marginEnd="9dp"
+                android:background="@color/glass_stroke" />
+
+            <View android:id="@+id/pill_step1" android:layout_width="6dp" android:layout_height="6dp" />
+
+            <View android:id="@+id/pill_step2" android:layout_width="6dp" android:layout_height="6dp" android:layout_marginStart="4dp" />
+
+            <View android:id="@+id/pill_step3" android:layout_width="6dp" android:layout_height="6dp" android:layout_marginStart="4dp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Longer hints and errors before the capture. -->
+    <TextView
+        android:id="@+id/message"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginStart="24dp"
+        android:layout_marginEnd="24dp"
+        android:accessibilityLiveRegion="polite"
+        android:background="@drawable/bg_glass_card"
+        android:gravity="center"
+        android:maxWidth="360dp"
+        android:paddingStart="16dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="10dp"
+        android:textColor="@color/on_glass"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <dev.zylinderscan.GuideView
+        android:id="@+id/guide"
+        android:layout_width="@dimen/guide_width"
+        android:layout_height="@dimen/guide_height"
+        android:layout_gravity="bottom|center_horizontal"
+        android:elevation="6dp"
+        android:focusable="true"
+        android:padding="4dp" />
+
+    <FrameLayout
+        android:id="@+id/controls"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/controls_height"
+        android:layout_gravity="bottom">
+
+        <TextView
+            android:id="@+id/chip"
+            style="@style/Widget.Zs.Glass"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="start|center_vertical"
+            android:layout_marginStart="20dp"
+            android:background="@drawable/bg_glass_chip"
+            android:minHeight="48dp"
+            android:paddingStart="13dp"
+            android:paddingEnd="13dp"
+            android:textSize="13sp" />
+
+        <dev.zylinderscan.ShutterView
+            android:id="@+id/shutter"
+            android:layout_width="80dp"
+            android:layout_height="80dp"
+            android:layout_gravity="center"
+            android:focusable="true" />
+
+        <ImageButton
+            android:id="@+id/help"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="end|center_vertical"
+            android:layout_marginEnd="20dp"
+            android:background="@drawable/bg_glass"
+            android:contentDescription="@string/help_title"
+            android:src="@drawable/ic_help" />
+
+        <TextView
+            android:id="@+id/counter"
+            android:layout_width="72dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end|center_vertical"
+            android:layout_marginEnd="16dp"
+            android:fontFeatureSettings="tnum"
+            android:gravity="center"
+            android:shadowColor="#80000000"
+            android:shadowDy="1"
+            android:shadowRadius="3"
+            android:textColor="@color/on_glass"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- Analysis: what is being computed; indeterminate because the analyzer reports no phases. -->
+    <dev.zylinderscan.MaxWidthLinearLayout
+        android:id="@+id/analysis"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginStart="24dp"
+        android:layout_marginEnd="24dp"
+        android:accessibilityLiveRegion="polite"
+        android:elevation="8dp"
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingTop="14dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="14dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/analysis_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/analysis_title"
+            android:textAppearance="@style/TextAppearance.Zs.Paper"
+            android:textStyle="bold" />
+
+        <dev.zylinderscan.DrawingView
+            android:id="@+id/analysis_drawing"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:importantForAccessibility="no" />
+
+        <ProgressBar
+            android:id="@+id/analysis_progress"
+            style="@android:style/Widget.Material.ProgressBar.Horizontal"
+            android:layout_width="match_parent"
+            android:layout_height="4dp"
+            android:layout_marginTop="8dp"
+            android:indeterminate="true"
+            android:indeterminateTint="@color/ink_blue"
+            android:progressBackgroundTint="@color/ink_pending" />
+
+        <TextView
+            android:id="@+id/analysis_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/analysis_status"
+            android:textAppearance="@style/TextAppearance.Zs.Paper.Note"
+            android:textStyle="normal" />
+    </dev.zylinderscan.MaxWidthLinearLayout>
+
+    <TextView
+        android:id="@+id/cancel"
+        style="@style/Widget.Zs.Glass"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:minHeight="48dp"
+        android:paddingStart="22dp"
+        android:paddingEnd="22dp"
+        android:text="@string/action_cancel"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <!-- Result: the measured top view on drawing paper. -->
+    <dev.zylinderscan.MaxWidthLinearLayout
+        android:id="@+id/sheet"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:elevation="8dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <ScrollView
+            android:id="@+id/sheet_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:clipToPadding="false"
+            android:fadingEdgeLength="24dp"
+            android:requiresFadingEdge="vertical">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="16dp"
+                android:paddingTop="10dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="12dp">
+
+                <View
+                    android:layout_width="36dp"
+                    android:layout_height="5dp"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginBottom="10dp"
+                    android:background="@drawable/bg_grab"
+                    android:importantForAccessibility="no" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/sheet_title"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:accessibilityHeading="true"
+                            android:text="@string/sheet_title"
+                            android:textAppearance="@style/TextAppearance.Zs.Paper.Title" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="@string/sheet_subtitle"
+                            android:textAppearance="@style/TextAppearance.Zs.Paper.Note" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/stamp"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_marginTop="4dp"
+                        android:background="@drawable/bg_stamp"
+                        android:fontFamily="sans-serif-condensed"
+                        android:letterSpacing="0.08"
+                        android:paddingStart="6dp"
+                        android:paddingTop="2dp"
+                        android:paddingEnd="6dp"
+                        android:paddingBottom="2dp"
+                        android:rotation="-4"
+                        android:textAllCaps="true"
+                        android:textColor="@color/ink_blue"
+                        android:textSize="11sp"
+                        android:textStyle="bold|italic" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/sheet_message"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:textAppearance="@style/TextAppearance.Zs.Paper"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
+
+                <dev.zylinderscan.DrawingView
+                    android:id="@+id/drawing"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:focusable="true" />
+
+                <Button
+                    android:id="@+id/swap"
+                    style="@style/Widget.Zs.PaperButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_paper_outlined"
+                    android:drawableStart="@drawable/ic_swap"
+                    android:drawableTint="@color/ink"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="16dp"
+                    android:text="@string/action_swap"
+                    android:textColor="@color/ink"
+                    android:textSize="14sp" />
+
+                <LinearLayout
+                    android:id="@+id/table"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_table"
+                    android:divider="@drawable/table_divider"
+                    android:orientation="horizontal"
+                    android:showDividers="middle">
+
+                    <LinearLayout style="@style/Widget.Zs.TableCell" android:layout_weight="0.9">
+                        <TextView style="@style/Widget.Zs.TableLabel" android:text="@string/table_total" />
+                        <TextView android:id="@+id/table_total" style="@style/Widget.Zs.TableValue" />
+                    </LinearLayout>
+
+                    <LinearLayout style="@style/Widget.Zs.TableCell" android:layout_weight="1.25">
+                        <TextView style="@style/Widget.Zs.TableLabel" android:text="@string/table_capture" />
+                        <TextView android:id="@+id/table_capture" style="@style/Widget.Zs.TableValue" />
+                    </LinearLayout>
+
+                    <LinearLayout style="@style/Widget.Zs.TableCell" android:layout_weight="1">
+                        <TextView style="@style/Widget.Zs.TableLabel" android:text="@string/table_date" />
+                        <TextView android:id="@+id/table_date" style="@style/Widget.Zs.TableValue" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/new_scan"
+                        style="@style/Widget.Zs.PaperButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:drawableStart="@drawable/ic_refresh"
+                        android:text="@string/action_new_scan" />
+
+                    <Button
+                        android:id="@+id/control"
+                        style="@style/Widget.Zs.PaperButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:text="@string/action_control_image"
+                        android:textSize="14sp"
+                        android:textStyle="normal" />
+
+                    <ImageButton
+                        android:id="@+id/share"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:background="@drawable/bg_paper_round"
+                        android:contentDescription="@string/action_share"
+                        android:src="@drawable/ic_share"
+                        android:tint="@color/ink" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+    </dev.zylinderscan.MaxWidthLinearLayout>
+
+    <!-- Control image: the analysed frame with the found circles, for checking real scans. -->
+    <LinearLayout
+        android:id="@+id/viewer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#F0000000"
+        android:clickable="true"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="20dp"
+            android:paddingEnd="8dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:fontFamily="sans-serif-medium"
+                android:text="@string/action_control_image"
+                android:textColor="@color/on_glass"
+                android:textSize="17sp" />
+
+            <ImageButton
+                android:id="@+id/viewer_close"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="@drawable/bg_glass"
+                android:contentDescription="@string/action_close"
+                android:src="@drawable/ic_close" />
+        </LinearLayout>
+
+        <ImageView
+            android:id="@+id/viewer_image"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="12dp"
+            android:layout_weight="1"
+            android:contentDescription="@string/overview_description"
+            android:scaleType="fitCenter" />
+
+        <TextView
+            android:id="@+id/viewer_legend"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
+            android:text="@string/overview_legend"
+            android:textColor="@color/on_glass"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/viewer_saved"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="16dp"
+            android:textColor="@color/on_glass_muted"
+            android:textSize="13sp" />
+    </LinearLayout>
+</FrameLayout>

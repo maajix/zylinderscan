@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Neutral surfaces with one blue accent; values-v31 swaps in the dynamic system palette. -->
+    <color name="primary">#415F91</color>
+    <color name="on_primary">#FFFFFF</color>
+    <color name="primary_container">#D6E3FF</color>
+    <color name="on_primary_container">#001B3E</color>
+    <color name="surface">#F9F9FF</color>
+    <color name="surface_container">#EDEDF4</color>
+    <color name="on_surface">#191C20</color>
+    <color name="on_surface_variant">#44474E</color>
+    <color name="outline">#74777F</color>
+    <color name="outline_variant">#C4C6D0</color>
+    <color name="error">#BA1A1A</color>
+    <color name="camera_background">#000000</color>
+
+    <!-- Camera controls: dark glass over the preview, the same in light and dark mode. -->
+    <color name="glass">#B3161618</color>
+    <color name="glass_stroke">#33FFFFFF</color>
+    <color name="glass_pressed">#33FFFFFF</color>
+    <color name="on_glass">#FFFFFF</color>
+    <color name="on_glass_muted">#B3FFFFFF</color>
+    <color name="camera_dim">#99000000</color>
+    <color name="accent_yellow">#FFD60A</color>
+    <color name="dot_searching">#FFD60A</color>
+    <color name="dot_ready">#30D158</color>
+    <color name="dot_recording">#FF3B30</color>
+    <color name="dot_analysing">#7FA2FF</color>
+
+    <!-- Drawing paper: stays light in dark mode. -->
+    <color name="paper">#F6F4ED</color>
+    <color name="paper_grid">#0E2350D8</color>
+    <color name="ink">#1D222A</color>
+    <color name="ink_muted">#5B6270</color>
+    <color name="ink_pending">#878E99</color>
+    <color name="ink_blue">#2350D8</color>
+    <color name="ink_blue_pressed">#292350D8</color>
+    <color name="ink_pressed">#1F1D222A</color>
+    <color name="ink_error">#B3261E</color>
+    <color name="metal">#CBD0D8</color>
+</resources>

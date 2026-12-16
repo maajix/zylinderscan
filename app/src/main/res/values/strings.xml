@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ZylinderScan</string>
+
+    <!-- Status pill: bold state, then a muted hint. -->
+    <string name="pill_searching">Tracking wird gesucht</string>
+    <string name="pill_searching_hint">Handy leicht bewegen</string>
+    <string name="pill_ready">Bereit</string>
+    <string name="pill_ready_hint">Links beginnen</string>
+    <string name="pill_starting">Aufnahme startet …</string>
+    <string name="pill_step">%1$d/3 %2$s</string>
+    <string name="pill_step_hint">langsam schwenken</string>
+    <string name="pill_too_fast">Langsamer schwenken</string>
+    <string name="pill_more_frames">Langsam zurückschwenken</string>
+    <string name="pill_more_frames_hint">noch %1$d Bilder</string>
+    <string name="pill_analysing">Analyse</string>
+    <string name="pill_saving">Wird gespeichert …</string>
+    <string name="pill_done">Fertig</string>
+    <string name="pill_failed">Nicht gemessen</string>
+    <string name="pill_stopped">Abgebrochen</string>
+    <string name="pill_frames">%1$d Bilder</string>
+    <string name="pill_frames_time">%1$d Bilder · %2$d s</string>
+    <string name="step_left">Seite links</string>
+    <string name="step_faceplate">Stulp</string>
+    <string name="step_right">Seite rechts</string>
+
+    <string name="guide_camera_starting">Kamera wird gestartet …</string>
+    <string name="guide_prepare">Handy 25–35 cm vor die Türkante halten.</string>
+    <string name="guide_description">Draufsicht: Kameraweg um die Türkante, %1$d Prozent geschafft</string>
+    <string name="guide_description_ready">Draufsicht: links beginnen und über den Stulp bis zur rechten Rosette schwenken</string>
+
+    <string name="action_start">Scan starten</string>
+    <string name="action_stop">Aufnahme stoppen</string>
+    <string name="action_cancel">Abbrechen</string>
+    <string name="action_new_scan">Neu scannen</string>
+    <string name="action_share">ZIP teilen</string>
+    <string name="action_swap">Seiten tauschen</string>
+    <string name="action_control_image">Kontrollbild</string>
+    <string name="action_close">Schließen</string>
+    <string name="action_apply">Übernehmen</string>
+    <string name="action_understood">Verstanden</string>
+    <string name="counter_unit">Bilder</string>
+    <string name="counter_description">%1$d von %2$d Bildern</string>
+
+    <string name="help_title">So wird gescannt</string>
+    <string name="help_text">1. Links neben der Tür beginnen, sodass die linke Rosette im Bild ist.\n2. Auslöser tippen und langsam um die Türkante schwenken: über den Stulp mit der Schraube bis zur rechten Rosette.\n3. Die Draufsicht unten füllt sich mit dem Schwenk. Die Aufnahme endet von selbst.\n\nAbstand 25–35 cm, Schraubenkopf und Rosetten gut ausgeleuchtet.</string>
+
+    <string name="screw_chip">⌀ %1$s mm</string>
+    <string name="screw_chip_description">Schraubenkopf %1$s Millimeter, ändern</string>
+    <string name="screw_label">Schraubenkopf­durchmesser</string>
+    <string name="screw_helper">Kopf der Stulpschraube, dient als Maßstab.</string>
+    <string name="screw_error_empty">Gib den Durchmesser in Millimetern ein, zum Beispiel 9,2.</string>
+    <string name="screw_error_invalid">Gib einen positiven Durchmesser in Millimetern ein.</string>
+    <string name="unit_mm">mm</string>
+
+    <string name="analysis_title">Maßzeichnung wird berechnet</string>
+    <string name="analysis_status">Schraube und Rosetten werden gesucht …</string>
+
+    <string name="sheet_title">Maßzeichnung</string>
+    <string name="sheet_subtitle">Draufsicht · Maße in mm</string>
+    <string name="stamp_measured">Gemessen</string>
+    <string name="stamp_failed">Nicht gemessen</string>
+    <string name="stamp_partial">Unvollständig</string>
+    <string name="badge_inner">Innen</string>
+    <string name="badge_outer">Außen</string>
+    <string name="drawing_screw">Schraube ⌀ %1$s</string>
+    <string name="drawing_description">%1$s links %2$s Millimeter, %3$s rechts %4$s Millimeter</string>
+    <string name="drawing_description_empty">Keine Maße</string>
+    <string name="table_total">Gesamt</string>
+    <string name="table_capture">Aufnahme</string>
+    <string name="table_date">Datum</string>
+    <string name="value_mm">%1$s mm</string>
+    <string name="saved">Gespeichert in %1$s</string>
+    <string name="overview_description">Kontrollbild: Schraubenkopf gelb, linke Rosette grün, rechte Rosette magenta.</string>
+    <string name="overview_legend">Gelb Schraube · Grün links (L) · Magenta rechts (R)</string>
+    <string name="result_failed">Keine Messung möglich. %1$s</string>
+    <string name="result_no_values">Die Auswertung ergab keine gültigen Werte.</string>
+    <string name="result_stopped">Aufnahme gestoppt. Teilscan ohne Messung gespeichert.</string>
+    <string name="result_incomplete">Schwenk nicht vollständig. Teilscan ohne Messung gespeichert.</string>
+
+    <string name="error_busy">Die letzte Auswertung läuft noch. Gleich erneut versuchen.</string>
+    <string name="error_not_saved">Kein Scan gespeichert. Prüfe Speicher und Tracking und starte erneut.</string>
+    <string name="error_tracking_lost">Tracking unterbrochen. Warte, bis die Kamera wieder bereit ist.</string>
+    <string name="error_start_failed">Scan konnte nicht gestartet werden. Prüfe den freien Speicher.</string>
+    <string name="error_camera_interrupted">Kamera unterbrochen. Schließe die App und öffne sie erneut.</string>
+    <string name="error_arcore_install">Google Play-Dienste für AR werden eingerichtet …</string>
+    <string name="error_low_resolution">Die Kamera liefert nur %1$d×%2$d Pixel. Für die Messung sind mindestens 1280×720 nötig.</string>
+    <string name="error_arcore">ARCore konnte nicht gestartet werden. Prüfe die Google Play-Dienste für AR.</string>
+    <string name="error_permission">Erlaube den Kamerazugriff in den Android-Einstellungen.</string>
+    <string name="share_title">ZIP teilen</string>
+    <string name="share_demo">Im Demo-Modus gibt es keine ZIP-Datei.</string>
+</resources>
