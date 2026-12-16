@@ -23,6 +23,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -104,10 +105,17 @@ final class ScanArchive {
      * The tapped lock: method of the measured point (or "assumed"), how long the search waited, its tries
      * (frames) and how many depth images it got.
      */
-    void setLock(float[] pointInAnchor, String method, long waitMs, int tries, int depthImages) {
+    /** extra: further lock keys (triangulation, per-try log), copied as they are; may be null. */
+    void setLock(float[] pointInAnchor, String method, long waitMs, int tries, int depthImages, JSONObject extra) {
         try {
             lock = new JSONObject().put("point_in_anchor_m", new JSONArray(pointInAnchor)).put("method", method)
                     .put("wait_ms", waitMs).put("tries", tries).put("depth_images", depthImages);
+            if (extra != null) {
+                for (Iterator<String> keys = extra.keys(); keys.hasNext(); ) {
+                    String key = keys.next();
+                    lock.put(key, extra.get(key));
+                }
+            }
         } catch (JSONException e) {
             Log.w(TAG, "Lock not stored", e);
         }

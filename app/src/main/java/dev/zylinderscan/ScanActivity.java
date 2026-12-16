@@ -21,6 +21,7 @@ import com.google.ar.core.ArCoreApk;
 import com.google.ar.core.Camera;
 import com.google.ar.core.CameraConfig;
 import com.google.ar.core.CameraConfigFilter;
+import com.google.ar.core.CameraIntrinsics;
 import com.google.ar.core.Config;
 import com.google.ar.core.Coordinates2d;
 import com.google.ar.core.DepthPoint;
@@ -41,7 +42,11 @@ import java.nio.FloatBuffer;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.microedition.khronos.egl.EGLConfig;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import javax.microedition.khronos.opengles.GL10;
@@ -58,6 +63,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
     private static final int CAMERA_PERMISSION = 1;
     private static final String TAG = "ZylinderScan";
     private static final int MAX_IMAGE_PIXELS = 2_100_000;
+    // Lock search tries kept in scan.json (one per frame; 6 s at 30 fps is 180).
+    private static final int MAX_TRY_LOG = 240;
     private static final int MIN_IMAGE_LONG_SIDE = 1280;
     private static final int MIN_IMAGE_SHORT_SIDE = 720;
 
@@ -212,6 +219,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
     @Override protected void onDestroy() {
         if (demo != null) demo.stop();
         if (session != null) session.close();
+        renderer.lockWorker.shutdownNow();
         super.onDestroy();
     }
 
@@ -353,6 +361,19 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         private boolean searchShown;
         private float[] tapPixel;
         private int depthImages;
+        // Tap patch triangulation: the patch from the tap frame, searched in later frames on lockWorker.
+        private LockTriangulator triangulator;
+        private String lockTriState;
+        private JSONArray tryLog = new JSONArray();
+        private JSONObject lockExtra;
+        private byte[] refGray;
+        private byte[] lockGray;
+        private final AtomicBoolean lockWorkerIdle = new AtomicBoolean(true);
+        private final ExecutorService lockWorker = Executors.newSingleThreadExecutor(r -> {
+            Thread thread = new Thread(r, "lock-search");
+            thread.setDaemon(true);
+            return thread;
+        });
         private final ScanGuide guide = new ScanGuide();
         private ScanScreen.Guide shownGuide = ScanScreen.Guide.TAP;
         private Measure lastMeasure;
@@ -540,18 +561,32 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             searchShown = false;
             depthImages = 0;
             tapPixel = new float[]{x * width, y * height};
+            tryLog = new JSONArray();
+            triangulator = null;
+            lockTriState = "no_tap_image";
+            try {
+                ScanFrame ref = lockFrame(frame, camera, refGray);
+                refGray = ref.gray;
+                LockTriangulator tri = new LockTriangulator(ref, search.ray, ScanGuide.MIN_ANCHOR_M,
+                        ScanGuide.MAX_ANCHOR_M);
+                lockTriState = tri.usable() ? "searched" : "no_texture";
+                if (tri.usable()) triangulator = tri;
+            } catch (NotYetAvailableException | RuntimeException e) {
+                Log.w(TAG, "Tap frame image not available", e);
+            }
             searchLock(frame, camera);
         }
 
         /**
-         * One try on the tap ray, in this order: depth hit, depth image, plane, feature point, point cloud.
-         * Sets the lock when one gives a point on the ray, or the assumed one after LOCK_WAIT_MS.
+         * One try on the tap ray. Only the triangulated tap patch (LockTriangulator, on lockWorker) sets a
+         * measured lock: ARCore documents its depth as accurate from 0.5 m and imprecise on plain surfaces,
+         * and the lock is aimed at from about 0.3 m on an often plain door. Depth hit, depth image, plane,
+         * feature point and point cloud are still tried and logged per try (scan.json lock.tries_log) to compare
+         * them on real doors. After LOCK_WAIT_MS without agreement the assumed point is set.
          */
         private void searchLock(Frame frame, Camera camera) {
             ScanGuide.LockSearch current = search;
             double[] ray = current.ray;
-            double distance = Double.NaN;
-            String method = null;
             // In the tap frame the screen hit test (with depth hits) looks along the tap ray itself.
             boolean tapFrame = tapPixel != null;
             float tapX = tapFrame ? tapPixel[0] : 0, tapY = tapFrame ? tapPixel[1] : 0;
@@ -562,40 +597,32 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                         : frame.hitTest(new float[]{(float) ray[0], (float) ray[1], (float) ray[2]}, 0,
                                 new float[]{(float) ray[3], (float) ray[4], (float) ray[5]}, 0);
             } catch (RuntimeException e) {
-                // Without hits the depth image and the point cloud still get their try.
                 Log.w(TAG, "Lock hit test failed", e);
             }
+            JSONObject entry = new JSONObject();
             try {
-                distance = hitAlong(hits, 0, ray, tapFrame);
-                method = "depth";
-                if (Double.isNaN(distance)) {
-                    distance = depthAlong(frame, camera, ray);
-                    method = "depth_image";
-                }
-                if (Double.isNaN(distance)) {
-                    distance = hitAlong(hits, 1, ray, tapFrame);
-                    method = "plane";
-                }
-                if (Double.isNaN(distance)) {
-                    distance = hitAlong(hits, 2, ray, tapFrame);
-                    method = "feature_point";
-                }
-                if (Double.isNaN(distance)) {
-                    try (PointCloud cloud = frame.acquirePointCloud()) {
-                        FloatBuffer buffer = cloud.getPoints();
-                        int count = buffer.remaining() / 4;
-                        float[] points = new float[count * 4];
-                        buffer.get(points);
-                        distance = ScanGuide.cloudDepth(points, count, new double[]{ray[0], ray[1], ray[2]},
-                                new double[]{ray[3], ray[4], ray[5]});
-                        method = "point_cloud";
-                    }
-                }
-            } catch (RuntimeException e) {
+                entry.put("ms", SystemClock.elapsedRealtime() - current.startMs);
+                putMm(entry, "depth", hitAlong(hits, 0, ray, tapFrame));
+                putMm(entry, "depth_image", depthAlong(frame, camera, ray));
+                putMm(entry, "plane", hitAlong(hits, 1, ray, tapFrame));
+                putMm(entry, "feature_point", hitAlong(hits, 2, ray, tapFrame));
+                putMm(entry, "point_cloud", cloudAlong(frame, ray));
+            } catch (JSONException | RuntimeException e) {
                 Log.w(TAG, "Lock try failed", e);
-                distance = Double.NaN;
             }
-            ScanGuide.LockSearch.Lock found = current.next(distance, method, SystemClock.elapsedRealtime());
+            triangulate(frame, camera);
+            LockTriangulator tri = triangulator;
+            double distance = tri == null ? Double.NaN : tri.result();
+            try {
+                LockTriangulator.Match match = tri == null ? null : tri.last();
+                if (match != null) putMm(entry, "match", match.distance());
+                else if (tri != null && !tri.reason().isEmpty()) entry.put("no_match", tri.reason());
+                putMm(entry, "triangulated", distance);
+                if (tryLog.length() < MAX_TRY_LOG) tryLog.put(entry);
+            } catch (JSONException e) {
+                Log.w(TAG, "Lock try not logged", e);
+            }
+            ScanGuide.LockSearch.Lock found = current.next(distance, "triangulated", SystemClock.elapsedRealtime());
             if (found != null) {
                 setLock(found);
             } else if (!searchShown) {
@@ -604,6 +631,86 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 if (lock != null) clearLock();
                 runOnUiThread(() -> screen.setSearching(true));
             }
+        }
+
+        /** Hands this frame's CPU image to the triangulator when lockWorker is free (one frame in flight). */
+        private void triangulate(Frame frame, Camera camera) {
+            LockTriangulator current = triangulator;
+            if (current == null || !lockWorkerIdle.compareAndSet(true, false)) return;
+            ScanFrame image;
+            try {
+                image = lockFrame(frame, camera, lockGray);
+            } catch (NotYetAvailableException | RuntimeException e) {
+                lockWorkerIdle.set(true);
+                return;
+            }
+            lockGray = image.gray;
+            lockWorker.execute(() -> {
+                try {
+                    current.next(image);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Triangulation failed", e);
+                } finally {
+                    lockWorkerIdle.set(true);
+                }
+            });
+        }
+
+        /** This frame's CPU image (Y plane copied into reuse when it fits) with the camera pose and intrinsics. */
+        private ScanFrame lockFrame(Frame frame, Camera camera, byte[] reuse) throws NotYetAvailableException {
+            try (Image image = frame.acquireCameraImage()) {
+                int w = image.getWidth(), h = image.getHeight();
+                Image.Plane plane = image.getPlanes()[0];
+                ByteBuffer buffer = plane.getBuffer();
+                int rowStride = plane.getRowStride();
+                byte[] gray = reuse != null && reuse.length == w * h ? reuse : new byte[w * h];
+                // YUV_420_888: the Y plane has pixel stride 1.
+                for (int y = 0; y < h; y++) {
+                    buffer.position(y * rowStride);
+                    buffer.get(gray, y * w, w);
+                }
+                CameraIntrinsics intrinsics = camera.getImageIntrinsics();
+                float[] focal = intrinsics.getFocalLength();
+                float[] principal = intrinsics.getPrincipalPoint();
+                Pose pose = camera.getPose();
+                return new ScanFrame(0, frame.getTimestamp(), w, h, gray, focal[0], focal[1], principal[0],
+                        principal[1], ScanFrame.rotationFromQuaternion(ScanGuide.toDouble(pose.getRotationQuaternion())),
+                        ScanGuide.toDouble(pose.getTranslation()), null);
+            }
+        }
+
+        private double cloudAlong(Frame frame, double[] ray) {
+            try (PointCloud cloud = frame.acquirePointCloud()) {
+                FloatBuffer buffer = cloud.getPoints();
+                int count = buffer.remaining() / 4;
+                float[] points = new float[count * 4];
+                buffer.get(points);
+                return ScanGuide.cloudDepth(points, count, new double[]{ray[0], ray[1], ray[2]},
+                        new double[]{ray[3], ray[4], ray[5]});
+            }
+        }
+
+        /** Triangulation state and the per-try log for scan.json lock. */
+        private JSONObject lockDiagnostics() {
+            JSONObject o = new JSONObject();
+            try {
+                LockTriangulator tri = triangulator;
+                o.put("triangulation", lockTriState);
+                if (tri != null) {
+                    o.put("patch_radius_px", tri.radiusPx()).put("tri_frames", tri.frames())
+                            .put("tri_matches", tri.matches());
+                    LockTriangulator.Match m = tri.last();
+                    if (m != null) {
+                        o.put("last_match", new JSONObject().put("distance_mm", Math.round(m.distance() * 1000))
+                                .put("score", Math.round(m.score() * 1000) / 1000.0)
+                                .put("shift_px", Math.round(m.shiftPx() * 10) / 10.0));
+                    }
+                }
+                o.put("tries_log", tryLog);
+            } catch (JSONException e) {
+                Log.w(TAG, "Lock diagnostics not stored", e);
+            }
+            return o;
         }
 
         /**
@@ -698,6 +805,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             lockWaitMs = found.waitMs();
             lockTries = found.tries();
             lockDepthImages = depthImages;
+            lockExtra = lockDiagnostics();
+            triangulator = null;
             lockDistanceKnown = found.measured();
             lastMeasure = null;
             guide.reset();
@@ -714,6 +823,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             if (search == null) return;
             search = null;
             tapPixel = null;
+            triangulator = null;
             if (searchShown) runOnUiThread(() -> screen.setSearching(false));
             searchShown = false;
         }
@@ -793,7 +903,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 anchor = activeSession.createAnchor(camera.getPose());
                 archive = new ScanArchive(history, screwDiameterMm);
                 float[] lockInAnchor = anchor.getPose().inverse().transformPoint(lock.getPose().getTranslation());
-                archive.setLock(lockInAnchor, lockMethod, lockWaitMs, lockTries, lockDepthImages);
+                archive.setLock(lockInAnchor, lockMethod, lockWaitMs, lockTries, lockDepthImages, lockExtra);
                 frameTimes = measureFrames ? new FrameTimes() : null;
                 sweep = new SweepTracker();
                 startedAt = SystemClock.elapsedRealtime();
@@ -836,5 +946,10 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         /** Camera against the lock: screen position (ndc, inFront), height along gravity, distance, pitch. */
         private record Measure(boolean inFront, double ndcX, double ndcY, double height, double distance,
                 double pitchDeg) {}
+    }
+
+    /** Puts a distance in whole millimetres; leaves the key out for NaN (no value). */
+    private static void putMm(JSONObject o, String key, double metres) throws JSONException {
+        if (Double.isFinite(metres)) o.put(key, Math.round(metres * 1000));
     }
 }

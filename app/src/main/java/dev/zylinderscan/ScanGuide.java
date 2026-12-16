@@ -32,7 +32,8 @@ final class ScanGuide {
     /** Fallback anchor without any measured depth: this far along the tap ray. */
     static final double ASSUMED_DISTANCE_M = 0.30;
     /** Without a measured hit the tap ray is tried again each frame this long before the fallback (ms). */
-    static final long LOCK_WAIT_MS = 4000;
+    // Triangulating the tapped lock needs a few centimetres of hand movement.
+    static final long LOCK_WAIT_MS = 6000;
     /** Depth samples along the tap ray: a sample this far (plus the step) behind the surface is occluded (m). */
     static final double DEPTH_CROSSING_M = 0.03;
     /** Step between the depth samples along the tap ray (m). */
