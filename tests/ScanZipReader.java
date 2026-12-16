@@ -26,8 +26,12 @@ import javax.imageio.ImageIO;
 final class ScanZipReader {
     private static final Pattern FRAME_ENTRY = Pattern.compile("frames/(\\d+)/(color\\.jpg|frame\\.json|gray\\.png)");
 
-    /** screwDiameterMm is null when scan.json has no value. */
-    record Scan(List<ScanFrame> frames, Double screwDiameterMm, String device, boolean complete, List<String> warnings) {}
+    /**
+     * screwDiameterMm is null when scan.json has no value. tapFrame (index -1) and screwTap (scan.json screw_tap) are
+     * null for scans before 0.2-b12 or without a tap frame: the frame the user tapped the screw in, before the recording.
+     */
+    record Scan(List<ScanFrame> frames, Double screwDiameterMm, String device, boolean complete, List<String> warnings,
+            ScanFrame tapFrame, Map<String, Object> screwTap) {}
 
     private ScanZipReader() {}
 
@@ -36,6 +40,7 @@ final class ScanZipReader {
         try (ZipFile zip = new ZipFile(zipPath.toFile())) {
             Map<String, Object> scan = null;
             TreeMap<Integer, ZipEntry[]> byFrame = new TreeMap<>();
+            ZipEntry tapMeta = zip.getEntry("tap/frame.json"), tapGray = zip.getEntry("tap/gray.png");
             for (Enumeration<? extends ZipEntry> e = zip.entries(); e.hasMoreElements(); ) {
                 ZipEntry entry = e.nextElement();
                 if (entry.getName().equals("scan.json")) {
@@ -71,7 +76,13 @@ final class ScanZipReader {
                 frames.add(frame(f.getKey(), object(Json.parse(text(zip, pair[1])), pair[1].getName()),
                         zip, pair[2] != null ? pair[2] : pair[0], warnings));
             }
-            return new Scan(frames, diameter, device, complete, warnings);
+            ScanFrame tapFrame = null;
+            Map<String, Object> screwTap = null;
+            if (scan != null && scan.get("screw_tap") instanceof Map<?, ?> m) screwTap = object(m, "screw_tap");
+            if (tapMeta != null && tapGray != null) {
+                tapFrame = frame(-1, object(Json.parse(text(zip, tapMeta)), tapMeta.getName()), zip, tapGray, warnings);
+            }
+            return new Scan(frames, diameter, device, complete, warnings, tapFrame, screwTap);
         }
     }
 

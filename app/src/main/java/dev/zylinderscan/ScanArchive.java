@@ -60,6 +60,12 @@ final class ScanArchive {
     private long lastFrameNs;
     private volatile JSONObject frameTimes;
     private volatile JSONObject lock;
+    // The screw tap (set before the first frame, written at the end): scan.json screw_tap, tap/frame.json, tap/gray.png.
+    private volatile JSONObject screwTap;
+    private volatile JSONObject tapMeta;
+    private volatile byte[] tapGray;
+    private volatile int tapWidth;
+    private volatile int tapHeight;
     // Debug timing: frames the GL thread had to defer because the writer was busy, and writer-side ms.
     private volatile int busySkips;
     private final float[] writerMs = new float[MAX_FRAMES];
@@ -141,6 +147,27 @@ final class ScanArchive {
         } catch (JSONException e) {
             Log.w(TAG, "Lock not stored", e);
         }
+    }
+
+    /** The tap frame (gray owned by the archive from now on) and what the tap found; written by finish(). */
+    void setScrewTap(JSONObject info, JSONObject frameMeta, byte[] gray, int width, int height) {
+        tapWidth = width;
+        tapHeight = height;
+        tapMeta = frameMeta;
+        tapGray = gray;
+        screwTap = info;
+    }
+
+    /** Writer thread, after the gray.png thread has ended (both use encoded and png). */
+    private void writeTap() throws IOException {
+        byte[] gray = tapGray;
+        JSONObject meta = tapMeta;
+        if (gray == null || meta == null) return;
+        tapGray = null;
+        encoded.reset();
+        png.write(gray, 0, tapWidth, tapWidth, tapHeight, encoded);
+        writeStored("tap/gray.png", encoded);
+        writeEntry("tap/frame.json", meta.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     void setFrameTimes(JSONObject times) {
@@ -434,6 +461,7 @@ final class ScanArchive {
                     } finally {
                         grayWriter.finish();
                     }
+                    writeTap();
                     if (measurement != null) {
                         writeAnalysis(measurement);
                         overlay = overlay(measurement);
@@ -448,6 +476,7 @@ final class ScanArchive {
                             .put("frame_files", new JSONArray().put("gray.png").put("frame.json"))
                             .put("gray_frames", grayFrames);
                     if (lock != null) scan.put("lock", lock);
+                    if (screwTap != null) scan.put("screw_tap", screwTap);
                     if (frameTimes != null) {
                         double[] writer = FrameTimes.p50p95(writerMs, frames);
                         double[] gray = FrameTimes.p50p95(pngMs, grayFrames);

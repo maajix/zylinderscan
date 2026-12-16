@@ -76,6 +76,107 @@ final class ScrewFinder {
         return out;
     }
 
+    /**
+     * Search window around a tap, full-resolution image pixels. A finger misses by about 3 mm on the screen, about
+     * 40 image pixels on a 1080 x 2400 phone; on scans 2 and 4 a 60 px window snapped taps 40-60 px off more often
+     * than 30-40 px windows.
+     */
+    static final double TAP_WINDOW_PX = 60;
+
+    /** Radius range (full-resolution pixels) of a head a user taps: about 4.6 mm at 0.2-0.6 m, inner rims included. */
+    static final double NEAR_MIN_R_PX = 10, NEAR_MAX_R_PX = 34;
+    private static final int NEAR_MIN_DOWN = 5, NEAR_MAX_DOWN = 17;
+
+    /**
+     * Circle candidates whose centre lies within win pixels of (u, v): a Hough vote over the edges around the window
+     * only (unlike detect, which keeps the 24 strongest peaks of the whole frame and so misses weaker heads), at most
+     * maxPeaks peaks, each refined. Edges are computed for the window alone, so this is cheap enough for one tap.
+     */
+    static List<Candidate> searchNear(ScanFrame f, int frameIndex, double u, double v, double win, int maxPeaks) {
+        List<Candidate> out = new ArrayList<>();
+        int w = f.width / 2, h = f.height / 2;
+        int x0 = (int) Math.max(4, (u - win) / 2), x1 = (int) Math.min(w - 5, (u + win) / 2);
+        int y0 = (int) Math.max(4, (v - win) / 2), y1 = (int) Math.min(h - 5, (v + win) / 2);
+        if (x0 >= x1 || y0 >= y1) return out;
+        int margin = NEAR_MAX_DOWN + 4;
+        EdgeMap e = EdgeMap.detect(f, 3f, x0 - margin, y0 - margin, x1 + margin + 1, y1 + margin + 1);
+        int bw = x1 - x0 + 5, bh = y1 - y0 + 5;
+        int[] acc = new int[bw * bh];
+        for (int k = 0; k < e.count; k++) {
+            if (e.mag[k] < 6f) continue;
+            float xd = (e.u[k] - 0.5f) * 0.5f, yd = (e.v[k] - 0.5f) * 0.5f;
+            for (int r = NEAR_MIN_DOWN; r <= NEAR_MAX_DOWN; r++) {
+                for (int s = -1; s <= 1; s += 2) {
+                    int x = Math.round(xd + s * r * e.nx[k]) - (x0 - 2), y = Math.round(yd + s * r * e.ny[k]) - (y0 - 2);
+                    if (x >= 0 && y >= 0 && x < bw && y < bh) acc[y * bw + x]++;
+                }
+            }
+        }
+        List<int[]> peaks = new ArrayList<>();
+        for (int y = 1; y < bh - 1; y++) {
+            for (int x = 1; x < bw - 1; x++) {
+                int i = y * bw + x, b = 0;
+                for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) b += acc[i + dy * bw + dx];
+                if (b >= 20) peaks.add(new int[]{x + x0 - 2, y + y0 - 2, b});
+            }
+        }
+        peaks.sort((a, b) -> Integer.compare(b[2], a[2]));
+        List<int[]> kept = new ArrayList<>();
+        for (int[] p : peaks) {
+            boolean near = false;
+            for (int[] q : kept) {
+                if (Math.abs(p[0] - q[0]) <= 3 && Math.abs(p[1] - q[1]) <= 3) {
+                    near = true;
+                    break;
+                }
+            }
+            if (!near) kept.add(p);
+            if (kept.size() >= maxPeaks) break;
+        }
+        for (int[] p : kept) {
+            Candidate c = refine(f, frameIndex, 2 * p[0] + 0.5, 2 * p[1] + 0.5);
+            if (c == null || c.r < NEAR_MIN_R_PX || c.r > NEAR_MAX_R_PX) continue;
+            if (Math.hypot(c.u - u, c.v - v) > win) continue;
+            boolean duplicate = false;
+            for (Candidate o : out) {
+                if (Math.hypot(o.u - c.u, o.v - c.v) < 3 && Math.abs(o.r - c.r) < 2) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) out.add(c);
+        }
+        return out;
+    }
+
+    /**
+     * The screw head a tap at (u, v) means, or null. Circles inside a bigger one (cross recess, inner rims) give way
+     * to it; of the rest the one whose disc is nearest the tap wins, then the nearest centre. On scans 2 and 4
+     * (taps 20-40 px off) this snapped right about twice as often on scan 2 as the nearest centre.
+     */
+    static Candidate snap(ScanFrame f, double u, double v, double win) {
+        List<Candidate> cs = searchNear(f, 0, u, v, win, 10);
+        Candidate best = null;
+        double bestEdge = Double.MAX_VALUE, bestCentre = Double.MAX_VALUE;
+        for (Candidate c : cs) {
+            boolean inner = false;
+            for (Candidate o : cs) {
+                if (o != c && o.r > c.r && Math.hypot(o.u - c.u, o.v - c.v) + c.r <= o.r + 2) {
+                    inner = true;
+                    break;
+                }
+            }
+            if (inner) continue;
+            double centre = Math.hypot(c.u - u, c.v - v), edge = Math.max(0, centre - c.r);
+            if (edge < bestEdge - 1e-9 || (edge < bestEdge + 1e-9 && centre < bestCentre)) {
+                bestEdge = edge;
+                bestCentre = centre;
+                best = c;
+            }
+        }
+        return best;
+    }
+
     /** Edge radii along each ray from (u, v); the outermost circular edge wins. */
     static Candidate refine(ScanFrame f, int frameIndex, double u, double v) {
         double rMin = 2 * MIN_DOWN_RADIUS - 2, rMax = 2 * MAX_DOWN_RADIUS + 6;

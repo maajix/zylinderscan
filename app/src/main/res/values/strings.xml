@@ -14,10 +14,10 @@
     <string name="pill_more_frames">Langsam zurückschwenken</string>
     <string name="pill_more_frames_hint">noch %1$d Bilder</string>
     <string name="pill_analysing">Analyse</string>
-    <string name="hint_tap">Tippe auf das Schloss</string>
-    <string name="hint_tap_detail">aus ca. %1$d cm</string>
+    <string name="hint_tap">Tippe auf die Schraube unter dem Riegel</string>
+    <string name="hint_tap_detail">von vorn, aus ca. %1$d cm</string>
     <string name="hint_search">Handy leicht bewegen</string>
-    <string name="hint_search_detail">Schloss wird vermessen</string>
+    <string name="hint_search_detail">Schraube wird vermessen</string>
     <string name="hint_lower">Etwas tiefer</string>
     <string name="hint_higher">Etwas höher</string>
     <string name="hint_lower_cm">Noch %1$d cm tiefer</string>
@@ -25,11 +25,11 @@
     <string name="hint_closer">Näher ran</string>
     <string name="hint_farther">Etwas weiter weg</string>
     <string name="hint_distance">%1$d cm → %2$d cm</string>
-    <string name="hint_center">Schloss in die Mitte</string>
+    <string name="hint_center">Schraube in die Mitte</string>
     <string name="hint_ok">Gut so</string>
     <string name="hint_ok_recording">langsam weiter</string>
-    <string name="hint_ok_aiming">jetzt starten</string>
-    <string name="aim_description">Schloss festlegen: auf das Schloss im Bild tippen. Doppeltippen legt die Bildmitte fest.</string>
+    <string name="hint_ok_aiming">links beginnen, dann starten</string>
+    <string name="aim_description">Schraube festlegen: auf die Stulpschraube direkt unter dem Riegel tippen. Doppeltippen legt die Bildmitte fest.</string>
     <string name="pill_saving">Wird gespeichert …</string>
     <string name="pill_done">Fertig</string>
     <string name="pill_failed">Nicht gemessen</string>
@@ -59,7 +59,7 @@
     <string name="counter_description">%1$d von %2$d Bildern</string>
 
     <string name="help_title">So wird gescannt</string>
-    <string name="help_text">1. Links neben der Tür beginnen, sodass die linke Rosette im Bild ist.\n2. Im Bild aufs Schloss tippen. Erst danach lässt sich der Scan starten.\n3. Auslöser tippen und langsam um die Türkante schwenken: über den Stulp mit der Schraube bis zur rechten Rosette. Den Punkt im Ring halten und dem Hinweis oben folgen.\n4. Die Draufsicht unten füllt sich mit dem Schwenk. Die Aufnahme endet von selbst.\n\nAbstand 25–35 cm, Schraubenkopf und Rosetten gut ausgeleuchtet.</string>
+    <string name="help_text">1. Von vorn auf den Stulp schauen und im Bild auf die Schraube direkt unter dem Riegel tippen. Erst danach lässt sich der Scan starten.\n2. Nach links gehen, bis die linke Rosette im Bild ist.\n3. Auslöser tippen und langsam um die Türkante schwenken: über den Stulp mit der Schraube bis zur rechten Rosette. Den Punkt im Ring halten und dem Hinweis oben folgen.\n4. Die Draufsicht unten füllt sich mit dem Schwenk. Die Aufnahme endet von selbst.\n\nAbstand 25–35 cm, Schraubenkopf und Rosetten gut ausgeleuchtet.</string>
 
     <string name="screw_chip">⌀ %1$s mm</string>
     <string name="screw_chip_description">Schraubenkopf %1$s Millimeter, ändern</string>

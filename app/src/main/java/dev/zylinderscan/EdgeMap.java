@@ -16,13 +16,26 @@ final class EdgeMap {
 
     /** Sobel gradient on the half-resolution image, non-maximum suppression, magnitude threshold in DN per half-res pixel. */
     static EdgeMap detect(ScanFrame f, float threshold) {
-        int w = f.width / 2, h = f.height / 2, fullW = f.width;
+        return detect(f, threshold, 0, 0, f.width / 2, f.height / 2);
+    }
+
+    /**
+     * As detect(f, threshold), but only inside the half-resolution box [x0, x1) x [y0, y1) (clamped to the image);
+     * the outer two pixels of the box carry no edges. The whole box gives exactly detect(f, threshold).
+     */
+    static EdgeMap detect(ScanFrame f, float threshold, int x0, int y0, int x1, int y1) {
+        x0 = Math.max(0, x0);
+        y0 = Math.max(0, y0);
+        x1 = Math.min(f.width / 2, x1);
+        y1 = Math.min(f.height / 2, y1);
+        int w = x1 - x0, h = y1 - y0, fullW = f.width;
+        if (w < 5 || h < 5) return new EdgeMap(0, new float[0], new float[0], new float[0], new float[0], new float[0]);
         byte[] g = f.gray;
         float[] img = new float[w * h];
         for (int y = 0; y < h; y++) {
-            int row = 2 * y * fullW;
+            int row = 2 * (y + y0) * fullW;
             for (int x = 0; x < w; x++) {
-                int i = row + 2 * x;
+                int i = row + 2 * (x + x0);
                 img[y * w + x] = ((g[i] & 0xff) + (g[i + 1] & 0xff) + (g[i + fullW] & 0xff) + (g[i + fullW + 1] & 0xff)) * 0.25f;
             }
         }
@@ -54,8 +67,8 @@ final class EdgeMap {
                 else o = gx[i] * gy[i] > 0 ? w + 1 : w - 1;
                 if (mm < m[i - o] || mm <= m[i + o]) continue;
                 if (n == cap) break;
-                ou[n] = 2 * x + 0.5f;
-                ov[n] = 2 * y + 0.5f;
+                ou[n] = 2 * (x + x0) + 0.5f;
+                ov[n] = 2 * (y + y0) + 0.5f;
                 onx[n] = gx[i] / mm;
                 ony[n] = gy[i] / mm;
                 om[n] = mm;

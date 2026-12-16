@@ -332,6 +332,10 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         return json;
     }
 
+    /** A screw tap: the tap frame (pixels, pose, intrinsics), view and image tap, the head found around it, a world anchor. */
+    private record Tap(ScanFrame frame, float viewX, float viewY, double[] imagePx, ScrewFinder.Candidate snap,
+            double snapMs, Pose worldPose, Anchor anchor, Session session, long atMs) {}
+
     private final class Renderer implements GLSurfaceView.Renderer {
         private CameraPreview preview;
         private Session activeSession;
@@ -368,6 +372,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         private JSONObject lockExtra;
         private byte[] refGray;
         private byte[] lockGray;
+        // The screw tap (scan.json screw_tap and tap/ in the ZIP): stored only, the analysis does not use it yet.
+        private Tap tap;
         private final AtomicBoolean lockWorkerIdle = new AtomicBoolean(true);
         private final ExecutorService lockWorker = Executors.newSingleThreadExecutor(r -> {
             Thread thread = new Thread(r, "lock-search");
@@ -555,24 +561,52 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                     ScanGuide.toDouble(viewMatrix)));
             if (inverse == null) return;
             double[] ray = ScanGuide.ray(inverse, 2 * x - 1, 1 - 2 * y);
-            double[] origin = ScanGuide.toDouble(camera.getPose().getTranslation());
-            search = new ScanGuide.LockSearch(new double[]{origin[0], origin[1], origin[2], ray[3], ray[4], ray[5]},
-                    SystemClock.elapsedRealtime());
-            searchShown = false;
+            Pose cameraPose = camera.getPose();
+            double[] origin = ScanGuide.toDouble(cameraPose.getTranslation());
+            double[] direction = {ray[3], ray[4], ray[5]};
             depthImages = 0;
             tapPixel = new float[]{x * width, y * height};
             tryLog = new JSONArray();
             triangulator = null;
             lockTriState = "no_tap_image";
+            clearTap();
+            ScanFrame ref = null;
             try {
-                ScanFrame ref = lockFrame(frame, camera, refGray);
+                ref = lockFrame(frame, camera, refGray);
                 refGray = ref.gray;
-                LockTriangulator tri = new LockTriangulator(ref, search.ray, ScanGuide.MIN_ANCHOR_M,
-                        ScanGuide.MAX_ANCHOR_M);
-                lockTriState = tri.usable() ? "searched" : "no_texture";
-                if (tri.usable()) triangulator = tri;
             } catch (NotYetAvailableException | RuntimeException e) {
                 Log.w(TAG, "Tap frame image not available", e);
+            }
+            if (ref != null) {
+                // The tap means the screw head under the bolt: the ray goes through the head found around the
+                // tap (a finger misses by about 40 image pixels). Without one the raw tap stays; it never blocks.
+                double[] image = ref.project(Geo.add(origin, direction));
+                long snapStart = SystemClock.elapsedRealtimeNanos();
+                ScrewFinder.Candidate snap = null;
+                try {
+                    if (image != null) snap = ScrewFinder.snap(ref, image[0], image[1], ScrewFinder.TAP_WINDOW_PX);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Screw snap failed", e);
+                }
+                double snapMs = (SystemClock.elapsedRealtimeNanos() - snapStart) / 1e6;
+                if (snap != null) direction = ref.ray(snap.u(), snap.v());
+                tap = new Tap(ref, x, y, image, snap, snapMs, cameraPose, tapAnchor(cameraPose), activeSession,
+                        SystemClock.elapsedRealtime());
+                Log.i(TAG, String.format(java.util.Locale.ROOT, "Screw tap %s in %.1f ms", snap == null ? "not snapped"
+                        : String.format(java.util.Locale.ROOT, "snapped to %.1f,%.1f r %.1f px", snap.u(), snap.v(), snap.r()), snapMs));
+            }
+            search = new ScanGuide.LockSearch(new double[]{origin[0], origin[1], origin[2], direction[0], direction[1],
+                    direction[2]}, SystemClock.elapsedRealtime());
+            searchShown = false;
+            if (ref != null) {
+                try {
+                    LockTriangulator tri = new LockTriangulator(ref, search.ray, ScanGuide.MIN_ANCHOR_M,
+                            ScanGuide.MAX_ANCHOR_M);
+                    lockTriState = tri.usable() ? "searched" : "no_texture";
+                    if (tri.usable()) triangulator = tri;
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Tap patch not usable", e);
+                }
             }
             searchLock(frame, camera);
         }
@@ -828,6 +862,67 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             searchShown = false;
         }
 
+        /** An anchor at the tap camera: ARCore keeps it on the world as tracking improves (null if it fails). */
+        private Anchor tapAnchor(Pose cameraPose) {
+            try {
+                return activeSession.createAnchor(cameraPose);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Tap anchor failed", e);
+                return null;
+            }
+        }
+
+        private void clearTap() {
+            if (tap != null && tap.anchor() != null) tap.anchor().detach();
+            tap = null;
+        }
+
+        /**
+         * Hands the tap frame to the archive (begin, recording anchor just created). Its pose goes in twice: through the
+         * tap anchor (camera_to_anchor_*, follows ARCore's corrections) and from the raw world pose at the tap
+         * (raw_camera_to_anchor_*). Their difference and the screw in the recorded frames show how far the tap moves.
+         */
+        private void storeTap() {
+            Tap t = tap;
+            if (t == null) return;
+            try {
+                Pose worldToAnchor = anchor.getPose().inverse();
+                Pose raw = worldToAnchor.compose(t.worldPose());
+                boolean anchored = t.anchor() != null && t.anchor().getTrackingState() == TrackingState.TRACKING;
+                Pose pose = anchored ? worldToAnchor.compose(t.anchor().getPose()) : raw;
+                float[] up = worldToAnchor.rotateVector(new float[]{0, 1, 0});
+                ScanFrame f = t.frame();
+                JSONObject meta = new JSONObject()
+                        .put("frame_timestamp_ns", Long.toString(f.timestampNs))
+                        .put("width", f.width).put("height", f.height)
+                        .put("focal_length_px", new JSONArray(new double[]{f.fx, f.fy}))
+                        .put("principal_point_px", new JSONArray(new double[]{f.cx, f.cy}))
+                        .put("camera_to_anchor_translation_m", new JSONArray(pose.getTranslation()))
+                        .put("camera_to_anchor_rotation_xyzw", new JSONArray(pose.getRotationQuaternion()))
+                        .put("gravity_up_in_anchor", new JSONArray(up));
+                JSONObject info = new JSONObject()
+                        .put("frame", "tap/")
+                        .put("view_tap", new JSONArray(new float[]{t.viewX(), t.viewY()}))
+                        .put("image_tap_px", t.imagePx() == null ? JSONObject.NULL
+                                : new JSONArray(new double[]{t.imagePx()[0], t.imagePx()[1]}))
+                        .put("snap", t.snap() == null ? JSONObject.NULL : new JSONObject().put("u", t.snap().u())
+                                .put("v", t.snap().v()).put("r_px", t.snap().r()).put("coverage", t.snap().coverage()))
+                        .put("snap_window_px", ScrewFinder.TAP_WINDOW_PX)
+                        .put("snap_ms", t.snapMs())
+                        .put("pose", anchored ? "tap_anchor" : "raw")
+                        .put("raw_camera_to_anchor_translation_m", new JSONArray(raw.getTranslation()))
+                        .put("raw_camera_to_anchor_rotation_xyzw", new JSONArray(raw.getRotationQuaternion()))
+                        .put("ms_before_start", SystemClock.elapsedRealtime() - t.atMs());
+                archive.setScrewTap(info, meta, f.gray, f.width, f.height);
+                // The archive owns the pixels now; the next tap copies into a new buffer.
+                refGray = null;
+            } catch (JSONException | RuntimeException e) {
+                Log.w(TAG, "Screw tap not stored", e);
+            } finally {
+                clearTap();
+            }
+        }
+
         private void clearLock() {
             if (lock != null) lock.detach();
             lock = null;
@@ -874,6 +969,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             aimSince = 0;
             // A lock or a tap ray from another session is dead.
             cancelSearch();
+            // Like the lock: a tap from another session is dead (its anchor with it), one from this session stays.
+            if (tap != null && tap.session() != current) tap = null;
             if (lock != null && lockSession != current) {
                 lock = null;
                 clearLock();
@@ -904,6 +1001,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 archive = new ScanArchive(history, screwDiameterMm);
                 float[] lockInAnchor = anchor.getPose().inverse().transformPoint(lock.getPose().getTranslation());
                 archive.setLock(lockInAnchor, lockMethod, lockWaitMs, lockTries, lockDepthImages, lockExtra);
+                storeTap();
                 frameTimes = measureFrames ? new FrameTimes() : null;
                 sweep = new SweepTracker();
                 startedAt = SystemClock.elapsedRealtime();
