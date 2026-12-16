@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.opengl.GLES20;
@@ -17,15 +18,27 @@ import android.widget.Toast;
 import com.google.ar.core.Anchor;
 import com.google.ar.core.ArCoreApk;
 import com.google.ar.core.Camera;
+import com.google.ar.core.CameraConfig;
 import com.google.ar.core.CameraConfigFilter;
 import com.google.ar.core.Config;
+import com.google.ar.core.DepthPoint;
 import com.google.ar.core.Frame;
+import com.google.ar.core.HitResult;
+import com.google.ar.core.Plane;
+import com.google.ar.core.Point;
+import com.google.ar.core.PointCloud;
 import com.google.ar.core.Pose;
 import com.google.ar.core.Session;
+import com.google.ar.core.Trackable;
 import com.google.ar.core.TrackingState;
 import java.io.IOException;
+import java.nio.FloatBuffer;
 import java.util.Comparator;
+import java.util.EnumSet;
+import java.util.List;
 import javax.microedition.khronos.egl.EGLConfig;
+import org.json.JSONException;
+import org.json.JSONObject;
 import javax.microedition.khronos.opengles.GL10;
 
 public final class ScanActivity extends Activity implements ScanScreen.Listener {
@@ -34,6 +47,9 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
     /** At the time limit a swing of at least this share is still analysed. */
     private static final double ANALYSE_AT_LIMIT = 0.85;
     private static final long UI_UPDATE_MS = 66;
+    /** Depth and vertical planes help to place the lock; they run only while aiming, at most this long. */
+    private static final long AIM_FEATURES_MS = 20_000;
+    private static final double[] WORLD_UP = {0, 1, 0};
     private static final int CAMERA_PERMISSION = 1;
     private static final String TAG = "ZylinderScan";
     private static final int MAX_IMAGE_PIXELS = 2_100_000;
@@ -43,13 +59,17 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
     private final Renderer renderer = new Renderer();
     private GLSurfaceView surface;
     private ScanScreen screen;
+    private ScanHistory history;
     private DemoScan demo;
     private Session session;
-    private boolean depthEnabled;
+    // Debug builds log GL-thread frame times of each recording (logcat and scan.json).
+    private boolean measureFrames;
     private boolean running;
     private boolean installRequested;
     private boolean permissionRequested;
     private boolean scanning;
+    // UI thread: the lock is set, so a recording can start.
+    private boolean anchored;
     private boolean tracking;
     private volatile int rotation;
     // UI thread: archives still writing or analysing, the one whose result is awaited, and its id.
@@ -67,9 +87,14 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         surface.setEGLContextClientVersion(2);
         surface.setPreserveEGLContextOnPause(true);
         surface.setRenderer(renderer);
+        measureFrames = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        history = new ScanHistory(this);
         if (DemoScan.requested(this)) {
             demo = new DemoScan(this, screen);
+            screen.setHistoryStore(demo.store());
             demo.show(getIntent().getStringExtra(DemoScan.EXTRA_STATE));
+        } else {
+            screen.setHistoryStore(history);
         }
     }
 
@@ -96,18 +121,18 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                     return;
                 }
                 session = new Session(this);
-                // Depth is optional: it is recorded when available, the measurement uses the camera images.
-                depthEnabled = session.isDepthModeSupported(Config.DepthMode.AUTOMATIC);
                 selectImageSize(session);
                 Config config = session.getConfig();
-                config.setDepthMode(depthEnabled ? Config.DepthMode.AUTOMATIC : Config.DepthMode.DISABLED);
+                // Depth costs CPU on every frame and the measurement does not use it.
+                config.setDepthMode(Config.DepthMode.DISABLED);
                 config.setFocusMode(Config.FocusMode.AUTO);
                 config.setPlaneFindingMode(Config.PlaneFindingMode.DISABLED);
                 session.configure(config);
             }
             rotation = getWindowManager().getDefaultDisplay().getRotation();
             session.resume();
-            if (!scanning) screen.showIdle(null);
+            // Back from the share sheet or another app: the result or the history stays open.
+            if (!scanning && screen.showsCamera()) screen.showIdle(null);
             Session current = session;
             surface.queueEvent(() -> renderer.resume(current));
             surface.onResume();
@@ -120,17 +145,27 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         }
     }
 
-    /** Largest CPU image up to 2.1 MP; warns when the device cannot deliver at least 1280x720. */
+    /**
+     * Largest CPU image up to 2.1 MP at 30 fps without a depth sensor; warns below 1280x720.
+     * 60 fps configs would double ARCore's per-frame work without helping the scan.
+     */
     private void selectImageSize(Session session) {
-        session.getSupportedCameraConfigs(new CameraConfigFilter(session)).stream()
+        CameraConfigFilter filter = new CameraConfigFilter(session)
+                .setTargetFps(EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30))
+                .setDepthSensorUsage(EnumSet.of(CameraConfig.DepthSensorUsage.DO_NOT_USE));
+        List<CameraConfig> configs = session.getSupportedCameraConfigs(filter);
+        if (configs.isEmpty()) configs = session.getSupportedCameraConfigs(new CameraConfigFilter(session));
+        configs.stream()
                 .filter(config -> pixels(config.getImageSize()) <= MAX_IMAGE_PIXELS)
                 .max(Comparator.comparingInt(config -> pixels(config.getImageSize())))
                 .ifPresent(session::setCameraConfig);
-        Size size = session.getCameraConfig().getImageSize();
+        CameraConfig chosen = session.getCameraConfig();
+        Size size = chosen.getImageSize();
         int longSide = Math.max(size.getWidth(), size.getHeight());
         int shortSide = Math.min(size.getWidth(), size.getHeight());
         boolean tooSmall = longSide < MIN_IMAGE_LONG_SIDE || shortSide < MIN_IMAGE_SHORT_SIDE;
-        Log.i(TAG, "CPU image " + size.getWidth() + "x" + size.getHeight() + ", depth " + depthEnabled);
+        Log.i(TAG, "CPU image " + size.getWidth() + "x" + size.getHeight() + ", texture " + chosen.getTextureSize()
+                + ", fps " + chosen.getFpsRange());
         screen.setNotice(tooSmall ? getString(R.string.error_low_resolution, size.getWidth(), size.getHeight()) : null);
     }
 
@@ -160,6 +195,11 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         super.onPause();
     }
 
+    @Override protected void onStop() {
+        screen.onStop();
+        super.onStop();
+    }
+
     @Override public void onBackPressed() {
         if (!screen.onBack()) super.onBackPressed();
     }
@@ -175,7 +215,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             demo.startScan();
             return;
         }
-        if (!running || !tracking || scanning) return;
+        if (!running || !tracking || scanning || !anchored) return;
         if (pendingSaves > 0) {
             // Two analyses at once could exhaust the heap.
             screen.showIdle(getString(R.string.error_busy));
@@ -184,6 +224,20 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         scanning = true;
         screen.showStarting();
         surface.queueEvent(() -> renderer.requestScan(screwMm));
+    }
+
+    @Override public void onAimTap(float x, float y) {
+        if (demo != null) {
+            demo.aimTap();
+            return;
+        }
+        if (!running || !tracking || scanning) return;
+        surface.queueEvent(() -> renderer.tap(x, y));
+    }
+
+    private void lockChanged(boolean set) {
+        anchored = set;
+        screen.setAnchored(set);
     }
 
     @Override public void onStopScan() {
@@ -239,13 +293,30 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         else screen.showSaving(frames);
     }
 
-    private void scanFinished(int id, boolean complete, ScanArchive.Result result, long durationMs, int reason) {
+    private void scanFinished(int id, ScanArchive.Result result) {
         pendingSaves--;
         if (isDestroyed() || id != scanId) return;
         awaited = null;
         scanning = false;
         if (result == null) screen.showIdle(getString(R.string.error_not_saved));
-        else screen.showResult(complete, result, durationMs, reason == 0 ? null : getString(reason));
+        else screen.showEntry(result.entry(), result.overlay(), false);
+    }
+
+    private static JSONObject frameTimesJson(FrameTimes times) {
+        String[] names = {"interval", "update", "gl_work", "saved_frame_work"};
+        double[][] p = times.percentiles();
+        JSONObject json = new JSONObject();
+        try {
+            json.put("frames", times.count());
+            for (int i = 0; i < names.length; i++) {
+                json.put(names[i], new JSONObject()
+                        .put("p50", Double.isNaN(p[i][0]) ? JSONObject.NULL : p[i][0])
+                        .put("p95", Double.isNaN(p[i][1]) ? JSONObject.NULL : p[i][1]));
+            }
+        } catch (JSONException e) {
+            Log.w(TAG, "Frame times not stored", e);
+        }
+        return json;
     }
 
     private final class Renderer implements GLSurfaceView.Renderer {
@@ -263,6 +334,21 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         private boolean pending;
         private double screwDiameterMm;
         private boolean cameraFailed;
+        // Scan guide: the tapped lock (its own anchor; the recording anchor stays the start pose).
+        private Anchor lock;
+        private Session lockSession;
+        private String lockMethod;
+        private boolean lockDistanceKnown;
+        private float[] pendingTap;
+        private final ScanGuide guide = new ScanGuide();
+        private ScanScreen.Guide shownGuide = ScanScreen.Guide.TAP;
+        private Measure lastMeasure;
+        private long lastAimUpdate;
+        private boolean aimFeaturesOn;
+        private long aimSince;
+        private boolean depthSupported;
+        private final float[] viewMatrix = new float[16];
+        private final float[] projectionMatrix = new float[16];
 
         @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
             preview = new CameraPreview();
@@ -275,7 +361,23 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             GLES20.glViewport(0, 0, w, h);
         }
 
+        private FrameTimes frameTimes;
+        private long updateNs;
+        private boolean frameSaved;
+
         @Override public void onDrawFrame(GL10 gl) {
+            long start = System.nanoTime();
+            updateNs = 0;
+            frameSaved = false;
+            boolean recording = archive != null;
+            drawFrame();
+            // Only frames of a running recording; the frame that ends it is not counted.
+            if (recording && archive != null && frameTimes != null) {
+                frameTimes.add(start, updateNs, System.nanoTime(), frameSaved);
+            }
+        }
+
+        private void drawFrame() {
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
             if (activeSession == null || cameraFailed) return;
             Frame frame;
@@ -285,7 +387,9 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                     bindTexture = false;
                 }
                 activeSession.setDisplayGeometry(rotation, width, height);
+                long updateStart = System.nanoTime();
                 frame = activeSession.update();
+                updateNs = System.nanoTime() - updateStart;
             } catch (Exception e) {
                 cameraFailed = true;
                 Log.e(TAG, "Camera update failed", e);
@@ -308,12 +412,35 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                     if (running) screen.setTracking(ready);
                 });
             }
+            if (lock != null && lock.getTrackingState() == TrackingState.STOPPED) clearLock();
+            updateAimFeatures();
+            if (pendingTap != null) {
+                float[] tap = pendingTap;
+                pendingTap = null;
+                if (ready && archive == null && !pending) placeLock(frame, camera, tap[0], tap[1]);
+            }
+            Measure measure = ready && lock != null && lock.getTrackingState() == TrackingState.TRACKING
+                    ? measure(camera) : null;
+            if (measure != null) {
+                lastMeasure = measure;
+                screen.aim().show(new AimView.State(true, measure.inFront, (float) measure.ndcX, (float) measure.ndcY,
+                        lockDistanceKnown ? (float) (ScanGuide.TARGET_DISTANCE_M / measure.distance) : Float.NaN,
+                        shownGuide.hint()));
+            }
             if (pending) {
                 pending = false;
-                if (ready) begin(camera);
+                if (ready && lock != null) begin(camera);
                 else runOnUiThread(() -> scanEnded(getString(R.string.error_tracking_lost)));
             }
-            if (archive == null) return;
+            if (archive == null) {
+                long now = SystemClock.elapsedRealtime();
+                if (lock != null && now - lastAimUpdate >= UI_UPDATE_MS) {
+                    lastAimUpdate = now;
+                    ScanScreen.Guide g = guide(measure, false, false, false, now);
+                    runOnUiThread(() -> screen.showAim(g));
+                }
+                return;
+            }
             if (ready && anchor.getTrackingState() == TrackingState.TRACKING) {
                 try {
                     Pose worldToAnchor = anchor.getPose().inverse();
@@ -321,7 +448,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                     float[] up = worldToAnchor.rotateVector(new float[]{0, 1, 0});
                     float[] z = cameraToAnchor.getZAxis();
                     sweep.update(new double[]{-z[0], -z[1], -z[2]}, new double[]{up[0], up[1], up[2]}, frame.getTimestamp());
-                    archive.collect(frame, cameraToAnchor, up, sweep.yaw());
+                    frameSaved = archive.collect(frame, cameraToAnchor, up, sweep.yaw());
                 } catch (Exception e) {
                     Log.e(TAG, "Frame export failed", e);
                     finish(false, R.string.error_not_saved);
@@ -340,8 +467,9 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 ScanScreen.Sweep state = new ScanScreen.Sweep((float) sweep.progress(), (float) sweep.position(),
                         sweep.step(), frames, sweep.tooFast(frame.getTimestamp()),
                         sweep.complete() && frames < ScanScreen.MIN_FRAMES);
+                ScanScreen.Guide g = guide(measure, true, state.tooFast(), state.needMoreFrames(), now);
                 runOnUiThread(() -> {
-                    if (scanning) screen.showRecording(state);
+                    if (scanning) screen.showRecording(state, g);
                 });
             }
         }
@@ -350,15 +478,163 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             finish(false, R.string.result_stopped);
         }
 
+        private void tap(float x, float y) {
+            pendingTap = new float[]{x, y};
+        }
+
+        /** Lock position on screen and camera height, distance and pitch relative to it. */
+        private Measure measure(Camera camera) {
+            camera.getViewMatrix(viewMatrix, 0);
+            camera.getProjectionMatrix(projectionMatrix, 0, 0.05f, 10f);
+            double[] vp = ScanGuide.multiply(ScanGuide.toDouble(projectionMatrix), ScanGuide.toDouble(viewMatrix));
+            double[] lockPoint = ScanGuide.toDouble(lock.getPose().getTranslation());
+            Pose pose = camera.getPose();
+            double[] position = ScanGuide.toDouble(pose.getTranslation());
+            float[] z = pose.getZAxis();
+            double[] ndc = ScanGuide.project(vp, lockPoint);
+            return new Measure(ndc[2] > 0, ndc[0], ndc[1], ScanGuide.height(position, lockPoint, WORLD_UP),
+                    ScanGuide.distance(position, lockPoint),
+                    ScanGuide.pitchDeg(new double[]{-z[0], -z[1], -z[2]}, WORLD_UP));
+        }
+
+        /** The hint for the pill (with the 0.6 s hold); without a fresh measurement the last one counts. */
+        private ScanScreen.Guide guide(Measure measure, boolean recording, boolean tooFast, boolean needMore, long now) {
+            Measure m = measure != null ? measure : lastMeasure;
+            if (m == null) return shownGuide;
+            ScanGuide.Hint hint = guide.update(new ScanGuide.Input(true, m.inFront, m.ndcX, m.ndcY, m.height,
+                    m.distance, lockDistanceKnown, m.pitchDeg, recording, tooFast, needMore), now);
+            shownGuide = new ScanScreen.Guide(hint, (int) Math.round(m.distance * 100),
+                    ScanGuide.side(m.inFront, m.ndcX, m.ndcY));
+            return shownGuide;
+        }
+
+        /**
+         * The tapped lock: a depth hit (only while aiming), else a feature point or plane hit, else the
+         * median point cloud depth near the tap ray, else an assumed 30 cm along the ray (no distance hint).
+         */
+        private void placeLock(Frame frame, Camera camera, float x, float y) {
+            camera.getViewMatrix(viewMatrix, 0);
+            camera.getProjectionMatrix(projectionMatrix, 0, 0.05f, 10f);
+            double[] inverse = ScanGuide.invert(ScanGuide.multiply(ScanGuide.toDouble(projectionMatrix),
+                    ScanGuide.toDouble(viewMatrix)));
+            if (inverse == null) return;
+            double[] ray = ScanGuide.ray(inverse, 2 * x - 1, 1 - 2 * y);
+            double[] direction = {ray[3], ray[4], ray[5]};
+            double[] origin = ScanGuide.toDouble(camera.getPose().getTranslation());
+            double[] point = null;
+            String method = null;
+            List<HitResult> hits = frame.hitTest(x * width, y * height);
+            for (int pass = 0; pass < 2 && point == null; pass++) {
+                for (HitResult hit : hits) {
+                    Trackable trackable = hit.getTrackable();
+                    boolean usable = pass == 0 ? trackable instanceof DepthPoint
+                            : trackable instanceof Point
+                                    || trackable instanceof Plane plane && plane.isPoseInPolygon(hit.getHitPose());
+                    if (!usable || hit.getDistance() < ScanGuide.MIN_ANCHOR_M || hit.getDistance() > ScanGuide.MAX_ANCHOR_M) {
+                        continue;
+                    }
+                    point = ScanGuide.toDouble(hit.getHitPose().getTranslation());
+                    method = pass == 0 ? "depth" : trackable instanceof Plane ? "plane" : "feature_point";
+                    break;
+                }
+            }
+            if (point == null) {
+                try (PointCloud cloud = frame.acquirePointCloud()) {
+                    FloatBuffer buffer = cloud.getPoints();
+                    int count = buffer.remaining() / 4;
+                    float[] points = new float[count * 4];
+                    buffer.get(points);
+                    double depth = ScanGuide.cloudDepth(points, count, origin, direction);
+                    if (!Double.isNaN(depth)) {
+                        point = ScanGuide.along(new double[]{origin[0], origin[1], origin[2],
+                                direction[0], direction[1], direction[2]}, depth);
+                        method = "point_cloud";
+                    }
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Point cloud not available", e);
+                }
+            }
+            if (point == null) {
+                point = ScanGuide.along(new double[]{origin[0], origin[1], origin[2],
+                        direction[0], direction[1], direction[2]}, ScanGuide.ASSUMED_DISTANCE_M);
+                method = "assumed";
+            }
+            try {
+                Anchor next = activeSession.createAnchor(Pose.makeTranslation((float) point[0], (float) point[1],
+                        (float) point[2]));
+                if (lock != null) lock.detach();
+                lock = next;
+                lockSession = activeSession;
+            } catch (RuntimeException e) {
+                Log.e(TAG, "Lock anchor failed", e);
+                return;
+            }
+            lockMethod = method;
+            lockDistanceKnown = !"assumed".equals(method);
+            lastMeasure = null;
+            guide.reset();
+            shownGuide = ScanScreen.Guide.TAP;
+            // Depth is only for placing the lock: off as soon as it is set.
+            if (aimFeaturesOn) configureAimFeatures(false);
+            Log.i(TAG, "Lock set by " + method + " at " + Math.round(ScanGuide.distance(origin, point) * 100) + " cm");
+            runOnUiThread(() -> lockChanged(true));
+        }
+
+        private void clearLock() {
+            if (lock != null) lock.detach();
+            lock = null;
+            lockSession = null;
+            lastMeasure = null;
+            guide.reset();
+            shownGuide = ScanScreen.Guide.TAP;
+            runOnUiThread(() -> lockChanged(false));
+        }
+
+        /**
+         * Depth and vertical planes only while the camera screen waits for the lock tap, for at most
+         * AIM_FEATURES_MS per visit (heat); off on the result, during the analysis and the recording.
+         */
+        private void updateAimFeatures() {
+            boolean aiming = screen.aiming() && lock == null && archive == null && !pending;
+            long now = SystemClock.elapsedRealtime();
+            if (!aiming) aimSince = 0;
+            else if (aimSince == 0) aimSince = now;
+            boolean want = aiming && now - aimSince < AIM_FEATURES_MS;
+            if (want != aimFeaturesOn) configureAimFeatures(want);
+        }
+
+        private void configureAimFeatures(boolean on) {
+            aimFeaturesOn = on;
+            try {
+                Config config = activeSession.getConfig();
+                config.setDepthMode(on && depthSupported ? Config.DepthMode.AUTOMATIC : Config.DepthMode.DISABLED);
+                config.setPlaneFindingMode(on ? Config.PlaneFindingMode.VERTICAL : Config.PlaneFindingMode.DISABLED);
+                activeSession.configure(config);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Aim features not changed", e);
+            }
+        }
+
         private void resume(Session current) {
             activeSession = current;
             bindTexture = true;
             cameraFailed = false;
             lastTracking = null;
+            aimSince = 0;
+            // A lock from another session is dead.
+            if (lock != null && lockSession != current) {
+                lock = null;
+                clearLock();
+            }
+            depthSupported = current.isDepthModeSupported(Config.DepthMode.AUTOMATIC);
+            Config config = current.getConfig();
+            aimFeaturesOn = config.getDepthMode() != Config.DepthMode.DISABLED
+                    || config.getPlaneFindingMode() != Config.PlaneFindingMode.DISABLED;
         }
 
         private void pause() {
             finish(false, R.string.result_stopped);
+            if (aimFeaturesOn) configureAimFeatures(false);
             activeSession = null;
         }
 
@@ -369,8 +645,13 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
 
         private void begin(Camera camera) {
             try {
+                // Strictly without depth during the recording.
+                if (aimFeaturesOn) configureAimFeatures(false);
                 anchor = activeSession.createAnchor(camera.getPose());
-                archive = new ScanArchive(ScanActivity.this, screwDiameterMm, depthEnabled);
+                archive = new ScanArchive(history, screwDiameterMm);
+                float[] lockInAnchor = anchor.getPose().inverse().transformPoint(lock.getPose().getTranslation());
+                archive.setLock(lockInAnchor, lockMethod);
+                frameTimes = measureFrames ? new FrameTimes() : null;
                 sweep = new SweepTracker();
                 startedAt = SystemClock.elapsedRealtime();
                 lastUiUpdate = 0;
@@ -389,16 +670,28 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             if (archive == null) return;
             anchor.detach();
             anchor = null;
+            // The next scan starts with a new tap on its lock.
+            clearLock();
             ScanArchive saving = archive;
             archive = null;
+            if (frameTimes != null && frameTimes.count() > 0) {
+                Log.i(TAG, frameTimes.summary());
+                saving.setFrameTimes(frameTimesJson(frameTimes));
+            }
+            frameTimes = null;
             int frames = saving.frameCount();
             long durationMs = SystemClock.elapsedRealtime() - startedAt;
             // Posted before the writer callback, so the id below is the current scan's id.
             runOnUiThread(() -> {
                 ScanActivity.this.saving(saving, complete, frames);
                 int id = scanId;
-                saving.finish(complete, result -> runOnUiThread(() -> scanFinished(id, complete, result, durationMs, reason)));
+                saving.finish(complete, durationMs, reason == 0 ? null : getString(reason),
+                        result -> runOnUiThread(() -> scanFinished(id, result)));
             });
         }
+
+        /** Camera against the lock: screen position (ndc, inFront), height along gravity, distance, pitch. */
+        private record Measure(boolean inFront, double ndcX, double ndcY, double height, double distance,
+                double pitchDeg) {}
     }
 }

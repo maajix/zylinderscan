@@ -10,11 +10,17 @@ import android.graphics.Shader;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.net.Uri;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Debug-only walkthrough of every UI state with synthetic data, for emulators without ARCore.
  * adb shell am start -n dev.zylinderscan/.ScanActivity --ez demo true [--es demo_state result]
- * States: preparing, ready, editing, help, recording, fast, more, analysing, result, failure, partial, control.
+ * States: preparing, ready, editing, help, recording, fast, more, analysing, result, failure, partial, control,
+ * history, history-empty, history-undo, history-clear, history-entry,
+ * guide-tap, guide-high, guide-far, guide-ok, guide-edge (scan guide m12).
  */
 final class DemoScan {
     static final String EXTRA_DEMO = "demo";
@@ -24,6 +30,7 @@ final class DemoScan {
 
     private final Activity activity;
     private final ScanScreen screen;
+    private final Store store = new Store();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private long startedAt;
     private int runs;
@@ -40,25 +47,73 @@ final class DemoScan {
                 && activity.getIntent().getBooleanExtra(EXTRA_DEMO, false);
     }
 
+    /** In-memory history; the demo never touches saved scans. */
+    HistoryStore store() {
+        return store;
+    }
+
     void show(String state) {
         screen.setTracking(!"preparing".equals(state));
+        if (state != null && state.startsWith("history")) store.fill(!"history-empty".equals(state));
         switch (state == null ? "ready" : state) {
+            case "history", "history-empty" -> screen.showHistory();
+            case "history-undo" -> {
+                screen.showHistory();
+                handler.postDelayed(() -> screen.historyScreen().showDeleted(1), 600);
+            }
+            case "history-clear" -> {
+                screen.showHistory();
+                handler.postDelayed(() -> screen.historyScreen().showClearDialog(), 800);
+            }
+            case "history-entry" -> {
+                screen.showHistory();
+                ScanHistory.Entry e = store.entries.get(1);
+                handler.postDelayed(() -> screen.showEntry(e, store.overlay(e), true), 600);
+            }
             // Dialogs need the window to be attached.
             case "editing" -> handler.postDelayed(screen::openScrewEditor, 800);
             case "help" -> handler.postDelayed(screen::showHelp, 800);
-            case "recording" -> screen.showRecording(new ScanScreen.Sweep(0.55f, 0.58f, 1, 22, false, false));
-            case "fast" -> screen.showRecording(new ScanScreen.Sweep(0.3f, 0.36f, 0, 9, true, false));
-            case "more" -> screen.showRecording(new ScanScreen.Sweep(1, 0.94f, 2, 31, false, true));
+            case "recording" -> recording(new ScanScreen.Sweep(0.55f, 0.58f, 1, 22, false, false), ScanGuide.Hint.OK,
+                    0, 0, 1);
+            case "fast" -> recording(new ScanScreen.Sweep(0.3f, 0.36f, 0, 9, true, false), ScanGuide.Hint.TOO_FAST,
+                    0.05f, 0.03f, 1);
+            case "more" -> recording(new ScanScreen.Sweep(1, 0.94f, 2, 31, false, true), ScanGuide.Hint.MORE_FRAMES,
+                    -0.04f, 0, 1);
+            // The five states of mock m12: tap, too high, too far, fits, lock leaving the picture.
+            case "guide-tap" -> screen.showIdle(null);
+            case "guide-high" -> recording(new ScanScreen.Sweep(0.4f, 0.42f, 1, 16, false, false), ScanGuide.Hint.LOWER,
+                    0, -0.23f, 1);
+            case "guide-far" -> recording(new ScanScreen.Sweep(0.45f, 0.47f, 1, 18, false, false), ScanGuide.Hint.CLOSER,
+                    0, 0, 30 / 42f);
+            case "guide-ok" -> recording(new ScanScreen.Sweep(0.55f, 0.58f, 1, 22, false, false), ScanGuide.Hint.OK,
+                    0, 0, 1);
+            case "guide-edge" -> recording(new ScanScreen.Sweep(0.62f, 0.64f, 1, 25, false, false), ScanGuide.Hint.CENTER,
+                    -1.35f, 0.02f, 1);
             case "analysing" -> screen.showAnalysing(DEMO_FRAMES);
-            case "result" -> screen.showResult(true, result(true), DEMO_SWEEP_MS, null);
-            case "failure" -> screen.showResult(true, result(false), 9_400, null);
+            case "result" -> showResult(true);
+            case "failure" -> showResult(false);
             case "partial" -> showStopped(5_200, 21);
             case "control" -> {
-                screen.showResult(true, result(true), DEMO_SWEEP_MS, null);
+                showResult(true);
                 screen.openControlImage();
             }
             default -> screen.showIdle(null);
         }
+    }
+
+    /** A recording with the guide showing one hint; the lock at ndc (x, y), ringScale = 30 cm / distance. */
+    private void recording(ScanScreen.Sweep sweep, ScanGuide.Hint hint, float x, float y, float ringScale) {
+        screen.setAnchored(true);
+        ScanGuide.Side side = ScanGuide.side(true, x, y);
+        screen.showRecording(sweep, new ScanScreen.Guide(hint, Math.round(30 / ringScale), side));
+        screen.aim().show(new AimView.State(true, true, x, y, ringScale, hint));
+    }
+
+    /** Demo: a tap sets the lock in the middle, at the right distance. */
+    void aimTap() {
+        screen.setAnchored(true);
+        screen.aim().show(new AimView.State(true, true, 0, 0, 1, ScanGuide.Hint.OK));
+        screen.showAim(new ScanScreen.Guide(ScanGuide.Hint.OK, 30, ScanGuide.Side.LEFT));
     }
 
     void startScan() {
@@ -70,28 +125,104 @@ final class DemoScan {
         long elapsed = SystemClock.elapsedRealtime() - startedAt;
         float progress = Math.min(1, elapsed / (float) DEMO_SWEEP_MS);
         if (progress < 1) {
-            screen.showRecording(new ScanScreen.Sweep(progress, progress, Math.min(2, (int) (progress * 3)),
-                    Math.round(DEMO_FRAMES * progress), false, false));
+            recording(new ScanScreen.Sweep(progress, progress, Math.min(2, (int) (progress * 3)),
+                    Math.round(DEMO_FRAMES * progress), false, false), ScanGuide.Hint.OK, 0, 0, 1);
             handler.postDelayed(this::tick, 66);
             return;
         }
+        screen.setAnchored(false);
         screen.showAnalysing(DEMO_FRAMES);
         boolean success = runs++ % 2 == 0;
-        handler.postDelayed(() -> screen.showResult(true, result(success), DEMO_SWEEP_MS, null), 2500);
+        handler.postDelayed(() -> showResult(success), 2500);
     }
 
     void showStopped() {
+        screen.setAnchored(false);
         long elapsed = SystemClock.elapsedRealtime() - startedAt;
         showStopped(elapsed, Math.round(DEMO_FRAMES * Math.min(1, elapsed / (float) DEMO_SWEEP_MS)));
     }
 
     private void showStopped(long durationMs, int frames) {
-        screen.showResult(false, new ScanArchive.Result("ZylinderScan-demo.zip", null, frames, 0, null, null),
-                durationMs, activity.getString(R.string.result_stopped));
+        screen.showEntry(entry("4", System.currentTimeMillis(), frames, durationMs, false, Double.NaN, Double.NaN,
+                null, activity.getString(R.string.result_stopped), true, 6_100_000), null, false);
+    }
+
+    private void showResult(boolean success) {
+        long now = System.currentTimeMillis();
+        if (success) {
+            screen.showEntry(entry("1", now, DEMO_FRAMES, DEMO_SWEEP_MS, true, 30.4, 35.2, null, null, true, 9_200_000),
+                    overlay(), false);
+        } else {
+            screen.showEntry(entry("2", now, 52, 9_400, true, Double.NaN, Double.NaN, FAILURE, null, true, 9_800_000),
+                    null, false);
+        }
+    }
+
+    private static final String FAILURE =
+            "Schraubenkopf nicht gefunden. Scanne erneut und halte den Stulp länger im Bild.";
+
+    private static ScanHistory.Entry entry(String id, long createdAt, int frames, long durationMs, boolean complete,
+            double left, double right, String failure, String note, boolean innerLeft, long bytes) {
+        boolean measured = Double.isFinite(left);
+        return new ScanHistory.Entry(id, createdAt, "ZylinderScan-demo-" + id + ".zip", frames, durationMs, complete,
+                measured, left, right, failure, note, innerLeft, 9.2, bytes);
+    }
+
+    /** Four scans of the last days: measured, measured with Innen right, failed, stopped. */
+    private final class Store implements HistoryStore {
+        // Read on the history thread, changed on the UI thread.
+        final List<ScanHistory.Entry> entries = new CopyOnWriteArrayList<>();
+        private Bitmap overlay;
+
+        void fill(boolean withScans) {
+            entries.clear();
+            if (!withScans) return;
+            long day = 86_400_000L;
+            long now = System.currentTimeMillis();
+            entries.add(entry("1", now - 2 * 3_600_000L, DEMO_FRAMES, DEMO_SWEEP_MS, true, 30.4, 35.2, null, null,
+                    true, 9_200_000));
+            entries.add(entry("2", now - day - 5 * 3_600_000L, 51, 9_100, true, 40.1, 30.6, null, null, false,
+                    9_900_000));
+            entries.add(entry("3", now - 3 * day, 52, 9_400, true, Double.NaN, Double.NaN, FAILURE, null, true,
+                    9_800_000));
+            entries.add(entry("4", now - 6 * day, 21, 5_200, false, Double.NaN, Double.NaN, null,
+                    activity.getString(R.string.result_stopped), true, 4_100_000));
+        }
+
+        @Override public List<ScanHistory.Entry> list() {
+            return new ArrayList<>(entries);
+        }
+
+        @Override public Bitmap thumbnail(ScanHistory.Entry e) {
+            Bitmap source = e.measured() ? overlay(e) : backdrop();
+            float scale = 192f / Math.max(source.getWidth(), source.getHeight());
+            return Bitmap.createScaledBitmap(source, Math.round(source.getWidth() * scale),
+                    Math.round(source.getHeight() * scale), true);
+        }
+
+        @Override public Bitmap overlay(ScanHistory.Entry e) {
+            if (!e.measured()) return null;
+            synchronized (this) {
+                if (overlay == null) overlay = DemoScan.overlay();
+                return overlay;
+            }
+        }
+
+        @Override public void delete(ScanHistory.Entry e) {
+            entries.removeIf(x -> x.id().equals(e.id()));
+        }
+
+        @Override public void update(ScanHistory.Entry e) {
+        }
+
+        @Override public Uri shareUri(ScanHistory.Entry e) {
+            return null;
+        }
     }
 
     void reset() {
         handler.removeCallbacksAndMessages(null);
+        screen.setAnchored(false);
         screen.showIdle(null);
     }
 
@@ -99,12 +230,8 @@ final class DemoScan {
         handler.removeCallbacksAndMessages(null);
     }
 
-    private ScanArchive.Result result(boolean success) {
-        if (!success) {
-            CylinderAnalyzer.Measurement failed = CylinderAnalyzer.Measurement.failed(
-                    "Schraubenkopf nicht gefunden. Scanne erneut und halte den Stulp länger im Bild.", "demo");
-            return new ScanArchive.Result("ZylinderScan-demo.zip", null, 52, 0, failed, null);
-        }
+    /** Overlay of the synthetic frame with the demo measurement (30,4 / 35,2 mm). */
+    private static Bitmap overlay() {
         ScanFrame frame = syntheticFrame();
         // Camera looks at the door edge from 30 cm; the cylinder axis runs along camera +y, 55 mm behind the faceplate.
         CylinderAnalyzer.Circle3 screw = new CylinderAnalyzer.Circle3(
@@ -115,8 +242,7 @@ final class DemoScan {
                 Geo.v(0, 0.0352, -0.355), Geo.v(0, 1, 0), 0.026);
         CylinderAnalyzer.Measurement m = new CylinderAnalyzer.Measurement(true, null, 30.4, 35.2, 31.0, 35.9,
                 0.981, screw, left, right, Geo.v(0, 1, 0), 0, "demo");
-        return new ScanArchive.Result("ZylinderScan-demo.zip", null, DEMO_FRAMES, 0, m,
-                ResultOverlay.render(frame, m, 1));
+        return ResultOverlay.render(frame, m, 1);
     }
 
     /** Bright still scene (light wall, door edge with faceplate and rosettes) to check contrast over the camera. */

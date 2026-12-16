@@ -91,6 +91,7 @@ public final class GuideView extends View {
 
     /** progress 0..1 (never decreasing), position = current direction on the arc, step 0..2 (3 = done). */
     void showSweep(float progress, float position, int step) {
+        if (recording && progress == this.progress && position == this.position && step == this.step) return;
         recording = true;
         this.progress = progress;
         this.position = position;

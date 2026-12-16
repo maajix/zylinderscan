@@ -26,6 +26,7 @@ public final class ShutterView extends View {
     }
 
     void showRecording(float progress) {
+        if (recording && progress == this.progress) return;
         recording = true;
         this.progress = progress;
         invalidate();

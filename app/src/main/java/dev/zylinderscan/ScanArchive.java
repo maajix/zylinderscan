@@ -1,35 +1,35 @@
 package dev.zylinderscan;
 
-import android.content.ContentValues;
-import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
+import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.YuvImage;
 import android.media.Image;
-import android.net.Uri;
 import android.os.Build;
-import android.os.Environment;
-import android.provider.MediaStore;
 import android.util.Log;
 import com.google.ar.core.CameraIntrinsics;
 import com.google.ar.core.Coordinates2d;
 import com.google.ar.core.Frame;
 import com.google.ar.core.Pose;
 import com.google.ar.core.exceptions.NotYetAvailableException;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.List;
-import java.util.Objects;
+import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.json.JSONArray;
@@ -37,45 +37,54 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 final class ScanArchive {
-    static final String DOWNLOAD_PATH = Environment.DIRECTORY_DOWNLOADS + "/ZylinderScan";
     private static final String TAG = "ZylinderScan";
     private static final int MAX_FRAMES = 60;
     private static final double MIN_TURN_DEG = 3;
+    private static final int THUMB_SIDE = 192;
     private static final long MIN_INTERVAL_NS = 150_000_000L;
 
-    /** measurement is null when no analysis ran; overlay is null when nothing could be drawn. */
-    record Result(String name, Uri uri, int frames, int depthFrames,
-            CylinderAnalyzer.Measurement measurement, Bitmap overlay) {}
+    /** The saved history entry; overlay is null when no analysis ran or nothing could be drawn. */
+    record Result(ScanHistory.Entry entry, Bitmap overlay) {}
 
-    private final Context context;
+    private final ScanHistory history;
     private final double diameterMm;
-    private final boolean depthEnabled;
     private final ExecutorService writer = Executors.newSingleThreadExecutor();
-    private final Semaphore slots = new Semaphore(3);
+    // Bounded hand-off to the writer: a frame is only taken when one of these buffers is free.
+    private final ArrayBlockingQueue<RawImage> free = new ArrayBlockingQueue<>(3);
     private final File temporary;
     private final ZipOutputStream zip;
     // Written on the GL thread, read by writer tasks submitted afterwards.
     private int queued;
     private int quarterTurns;
     private double lastYawDeg;
+    private long lastFrameNs;
+    private volatile JSONObject frameTimes;
+    private volatile JSONObject lock;
+    // Debug timing: frames the GL thread had to defer because the writer was busy, and writer-side ms.
+    private volatile int busySkips;
+    private final float[] writerMs = new float[MAX_FRAMES];
+    private final float[] pngMs = new float[MAX_FRAMES];
+    // Set by the gray.png thread, read by the writer thread after join().
+    private int grayFrames;
+    private double grayTotalMs;
     // Set from the UI thread when the user cancels; the running analysis itself cannot be interrupted.
     private volatile boolean analysisCancelled;
     // Writer thread only.
     private final List<ScanFrame> analysisFrames = new ArrayList<>();
+    private final Buffer encoded = new Buffer(2 << 20);
+    private final PngGray png = new PngGray();
+    private byte[] nv21 = new byte[0];
     private boolean keepFrames = true;
     private int frames;
-    private int depthFrames;
     private int imageWidth;
     private int imageHeight;
     private Exception failed;
-    private long lastFrameNs;
 
-    /** depthEnabled: raw depth is configured; without it frames carry colour and pose only. */
-    ScanArchive(Context context, double diameterMm, boolean depthEnabled) throws IOException {
-        this.context = context.getApplicationContext();
+    ScanArchive(ScanHistory history, double diameterMm) throws IOException {
+        this.history = history;
         this.diameterMm = diameterMm;
-        this.depthEnabled = depthEnabled;
-        temporary = File.createTempFile("zylinderscan-", ".zip", context.getCacheDir());
+        for (int i = 0; i < 3; i++) free.add(new RawImage());
+        temporary = history.partialFile();
         try {
             zip = new ZipOutputStream(Files.newOutputStream(temporary.toPath()));
         } catch (IOException e) {
@@ -89,43 +98,93 @@ final class ScanArchive {
         return queued;
     }
 
+    /** Debug builds: frame time percentiles of the recording, stored in scan.json. */
+    /** The tapped lock in the anchor frame (metres) and how it was found; stored in scan.json. */
+    void setLock(float[] pointInAnchor, String method) {
+        try {
+            lock = new JSONObject().put("point_in_anchor_m", new JSONArray(pointInAnchor)).put("method", method);
+        } catch (JSONException e) {
+            Log.w(TAG, "Lock not stored", e);
+        }
+    }
+
+    void setFrameTimes(JSONObject times) {
+        frameTimes = times;
+    }
+
     /**
      * Keeps a tracked frame when the camera turned at least 3 degrees (either way) since the last kept
-     * frame and 150 ms have passed; the spacing follows the swing, not the time.
+     * frame and 150 ms have passed; the spacing follows the swing, not the time. Runs on the GL thread,
+     * which only copies the camera planes; conversion, JPEG and ZIP run on the writer thread.
      * gravityUp: ARCore world +Y in anchor coordinates; yawDeg: swing angle from SweepTracker.
+     * Returns true when the frame was handed to the writer.
      */
-    void collect(Frame frame, Pose cameraToAnchor, float[] gravityUp, double yawDeg) throws JSONException {
+    boolean collect(Frame frame, Pose cameraToAnchor, float[] gravityUp, double yawDeg) throws JSONException {
         long timestamp = frame.getTimestamp();
-        if (queued >= MAX_FRAMES || timestamp == 0) return;
-        if (queued > 0 && (timestamp - lastFrameNs < MIN_INTERVAL_NS || Math.abs(yawDeg - lastYawDeg) < MIN_TURN_DEG)) return;
-        if (!slots.tryAcquire()) return;
-
+        if (queued >= MAX_FRAMES || timestamp == 0) return false;
+        if (queued > 0 && (timestamp - lastFrameNs < MIN_INTERVAL_NS || Math.abs(yawDeg - lastYawDeg) < MIN_TURN_DEG)) {
+            return false;
+        }
+        // Writer still busy with three frames: skip this one, the next frame is tried again.
+        RawImage raw = free.poll();
+        if (raw == null) {
+            busySkips++;
+            return false;
+        }
         boolean enqueued = false;
         try {
-            Depth raw = depthEnabled ? freshDepth(frame) : null;
-            // With depth, wait a little for a frame that has a fresh depth image.
-            if (depthEnabled && raw == null && lastFrameNs != 0 && timestamp - lastFrameNs < 230_000_000L) return;
             enqueueFrame(frame, cameraToAnchor, gravityUp, raw);
             enqueued = true;
             lastFrameNs = timestamp;
             lastYawDeg = yawDeg;
         } catch (NotYetAvailableException ignored) {
         } finally {
-            if (!enqueued) slots.release();
+            if (!enqueued) free.add(raw);
+        }
+        return enqueued;
+    }
+
+    /** Camera planes copied as they are (bulk copies, strides kept); reused between frames. */
+    private static final class RawImage {
+        byte[] y = new byte[0];
+        byte[] u = new byte[0];
+        byte[] v = new byte[0];
+        int width;
+        int height;
+        int yRowStride;
+        int yPixelStride;
+        int uvRowStride;
+        int uvPixelStride;
+
+        void copy(Image image) {
+            width = image.getWidth();
+            height = image.getHeight();
+            Image.Plane[] planes = image.getPlanes();
+            yRowStride = planes[0].getRowStride();
+            yPixelStride = planes[0].getPixelStride();
+            uvRowStride = planes[1].getRowStride();
+            uvPixelStride = planes[1].getPixelStride();
+            y = grab(planes[0], y);
+            u = grab(planes[1], u);
+            v = grab(planes[2], v);
+        }
+
+        private static byte[] grab(Image.Plane plane, byte[] reuse) {
+            ByteBuffer buffer = plane.getBuffer().duplicate();
+            buffer.rewind();
+            byte[] out = reuse.length == buffer.remaining() ? reuse : new byte[buffer.remaining()];
+            buffer.get(out);
+            return out;
         }
     }
 
-    private void enqueueFrame(Frame frame, Pose cameraToAnchor, float[] gravityUp, Depth raw)
+    private void enqueueFrame(Frame frame, Pose cameraToAnchor, float[] gravityUp, RawImage raw)
             throws JSONException, NotYetAvailableException {
+        // The CPU image is only requested here, i.e. for frames that are actually saved.
         try (Image color = frame.acquireCameraImage()) {
-            int width = color.getWidth();
-            int height = color.getHeight();
-            byte[] nv21 = new byte[width * height * 3 / 2];
-            Image.Plane[] planes = color.getPlanes();
-            copyPlane(planes[0], width, height, 1, nv21, 0, 1);
-            copyPlane(planes[2], width / 2, height / 2, 1, nv21, width * height, 2);
-            copyPlane(planes[1], width / 2, height / 2, 1, nv21, width * height + 1, 2);
-
+            raw.copy(color);
+            int width = raw.width;
+            int height = raw.height;
             CameraIntrinsics intrinsics = frame.getCamera().getImageIntrinsics();
             float[] focal = intrinsics.getFocalLength();
             float[] principal = intrinsics.getPrincipalPoint();
@@ -140,15 +199,6 @@ final class ScanArchive {
                     .put("camera_to_anchor_translation_m", new JSONArray(translation))
                     .put("camera_to_anchor_rotation_xyzw", new JSONArray(quaternion))
                     .put("gravity_up_in_anchor", new JSONArray(gravityUp));
-
-            if (raw != null) {
-                float[] depthBasis = {0, 0, 1, 0, 0, 1};
-                float[] imageBasis = new float[depthBasis.length];
-                frame.transformCoordinates2d(Coordinates2d.TEXTURE_NORMALIZED,
-                        depthBasis, Coordinates2d.IMAGE_PIXELS, imageBasis);
-                metadata.put("raw_depth", new JSONObject().put("width", raw.width)
-                        .put("height", raw.height).put("image_px_at_depth_basis", new JSONArray(imageBasis)));
-            }
             if (queued == 0) quarterTurns = previewQuarterTurns(frame, principal);
             queued++;
 
@@ -160,23 +210,38 @@ final class ScanArchive {
                 try {
                     if (failed != null) return;
                     int index = frames;
-                    writeFrame(index, width, height, nv21, raw, metadata);
+                    long start = System.nanoTime();
+                    byte[] image = toNv21(raw);
+                    writeFrame(index, width, height, image, metadata);
+                    writerMs[index] = (System.nanoTime() - start) / 1e6f;
                     if (imageWidth == 0) {
                         imageWidth = width;
                         imageHeight = height;
                     }
-                    keepForAnalysis(new FrameSource(index, timestamp, width, height, nv21,
+                    keepForAnalysis(new FrameSource(index, timestamp, width, height, image,
                             focal, principal, rotation, position, up));
                 } catch (IOException | RuntimeException e) {
                     failed = e;
                 } finally {
-                    slots.release();
+                    free.add(raw);
                 }
             });
         }
     }
 
-    private record Depth(int width, int height, byte[] values, byte[] confidence) {}
+    /** Writer thread: packs the copied planes into the reused NV21 buffer (Y tightly packed, then VU). */
+    private byte[] toNv21(RawImage raw) {
+        int width = raw.width;
+        int height = raw.height;
+        int size = width * height * 3 / 2;
+        if (nv21.length != size) nv21 = new byte[size];
+        ScanPixels.copyPlane(raw.y, 0, raw.yRowStride, raw.yPixelStride, width, height, 1, nv21, 0, 1);
+        ScanPixels.copyPlane(raw.v, 0, raw.uvRowStride, raw.uvPixelStride, width / 2, height / 2, 1,
+                nv21, width * height, 2);
+        ScanPixels.copyPlane(raw.u, 0, raw.uvRowStride, raw.uvPixelStride, width / 2, height / 2, 1,
+                nv21, width * height + 1, 2);
+        return nv21;
+    }
 
     private record FrameSource(int index, long timestampNs, int width, int height, byte[] nv21,
             float[] focal, float[] principal, double[] rotation, double[] translation, double[] up) {}
@@ -212,77 +277,160 @@ final class ScanArchive {
         return result;
     }
 
-    private static Depth freshDepth(Frame frame) {
-        try (Image depth = frame.acquireRawDepthImage16Bits()) {
-            if (depth.getTimestamp() != frame.getTimestamp()) return null;
-            try (Image confidence = frame.acquireRawDepthConfidenceImage()) {
-                int width = depth.getWidth();
-                int height = depth.getHeight();
-                byte[] values = new byte[width * height * 2];
-                byte[] weights = new byte[width * height];
-                copyPlane(depth.getPlanes()[0], width, height, 2, values, 0, 2);
-                copyPlane(confidence.getPlanes()[0], width, height, 1, weights, 0, 1);
-                return new Depth(width, height, values, weights);
-            }
-        } catch (NotYetAvailableException ignored) {
-            return null;
-        }
-    }
-
-    private static void copyPlane(Image.Plane plane, int width, int height,
-            int bytesPerPixel, byte[] output, int offset, int outputStride) {
-        ScanPixels.copyPlane(plane.getBuffer().duplicate(), plane.getRowStride(), plane.getPixelStride(),
-                width, height, bytesPerPixel, output, offset, outputStride);
-    }
-
-    private void writeFrame(int index, int width, int height, byte[] nv21, Depth raw, JSONObject metadata)
+    private void writeFrame(int index, int width, int height, byte[] image, JSONObject metadata)
             throws IOException {
         String base = "frames/" + index + "/";
-        zip.putNextEntry(new ZipEntry(base + "color.jpg"));
-        YuvImage color = new YuvImage(nv21, ImageFormat.NV21, width, height, null);
-        if (!color.compressToJpeg(new Rect(0, 0, width, height), 96, zip)) {
+        encoded.reset();
+        YuvImage color = new YuvImage(image, ImageFormat.NV21, width, height, null);
+        if (!color.compressToJpeg(new Rect(0, 0, width, height), 96, encoded)) {
             throw new IOException("JPEG encoding failed");
         }
-        zip.closeEntry();
+        writeStored(base + "color.jpg", encoded);
         writeEntry(base + "frame.json", metadata.toString().getBytes(StandardCharsets.UTF_8));
-        if (raw != null) {
-            writeEntry(base + "depth.u16le", raw.values);
-            writeEntry(base + "confidence.u8", raw.confidence);
-            depthFrames++;
-        }
         frames++;
     }
 
-    /** Runs on the writer thread; a complete scan is analysed before the ZIP is closed. */
-    void finish(boolean complete, Consumer<Result> finished) {
+    /**
+     * Writes frames/<n>/gray.png (the analyzer input, lossless) for the kept frames on its own thread
+     * while the writer thread analyses; the ZIP stream is only touched again after finish().
+     */
+    private final class GrayWriter extends Thread {
+        private final List<ScanFrame> source;
+        private Throwable error;
+
+        GrayWriter(List<ScanFrame> source) {
+            super("ZylinderScan-gray");
+            this.source = source;
+        }
+
+        @Override public void run() {
+            long started = System.nanoTime();
+            try {
+                for (ScanFrame frame : source) {
+                    long start = System.nanoTime();
+                    encoded.reset();
+                    png.write(frame.gray, 0, frame.width, frame.width, frame.height, encoded);
+                    writeStored("frames/" + frame.index + "/gray.png", encoded);
+                    if (grayFrames < pngMs.length) pngMs[grayFrames] = (System.nanoTime() - start) / 1e6f;
+                    grayFrames++;
+                }
+            } catch (Throwable e) {
+                error = e;
+            } finally {
+                grayTotalMs = (System.nanoTime() - started) / 1e6;
+            }
+        }
+
+        /** Waits for the thread; a failed write leaves the ZIP unusable, so it fails the save. */
+        void finish() throws IOException {
+            boolean interrupted = false;
+            while (isAlive()) {
+                try {
+                    join();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+            if (error != null) throw new IOException("gray.png not written", error);
+        }
+    }
+
+    private static JSONObject percentiles(double[] p) throws JSONException {
+        return new JSONObject().put("p50", Double.isNaN(p[0]) ? JSONObject.NULL : p[0])
+                .put("p95", Double.isNaN(p[1]) ? JSONObject.NULL : p[1]);
+    }
+
+    /** Already compressed data: stored without a second deflate pass. */
+    private void writeStored(String name, Buffer data) throws IOException {
+        CRC32 crc = new CRC32();
+        crc.update(data.array(), 0, data.size());
+        ZipEntry entry = new ZipEntry(name);
+        entry.setMethod(ZipEntry.STORED);
+        entry.setSize(data.size());
+        entry.setCompressedSize(data.size());
+        entry.setCrc(crc.getValue());
+        zip.putNextEntry(entry);
+        zip.write(data.array(), 0, data.size());
+        zip.closeEntry();
+    }
+
+    /** Reused output buffer whose bytes are read in place instead of copied. */
+    private static final class Buffer extends ByteArrayOutputStream {
+        Buffer(int size) {
+            super(size);
+        }
+
+        byte[] array() {
+            return buf;
+        }
+    }
+
+    /**
+     * Runs on the writer thread; a complete scan is analysed before the ZIP is closed, then the scan
+     * goes into the history (also when the UI no longer waits for it). note: why it is incomplete.
+     */
+    void finish(boolean complete, long durationMs, String note, Consumer<Result> finished) {
         writer.execute(() -> {
             Result result = null;
             try {
                 CylinderAnalyzer.Measurement measurement = null;
                 Bitmap overlay = null;
+                Bitmap thumbnail;
                 try (ZipOutputStream ignored = zip) {
                     if (failed != null) throw failed;
-                    if (complete && !analysisCancelled && !analysisFrames.isEmpty()) {
-                        measurement = analyze();
+                    // gray.png only now, so the recording keeps the writer free; it runs beside the analysis.
+                    GrayWriter grayWriter = new GrayWriter(new ArrayList<>(analysisFrames));
+                    grayWriter.start();
+                    try {
+                        if (complete && !analysisCancelled && !analysisFrames.isEmpty()) measurement = analyze();
+                    } finally {
+                        grayWriter.finish();
+                    }
+                    if (measurement != null) {
                         writeAnalysis(measurement);
                         overlay = overlay(measurement);
                     }
+                    thumbnail = thumbnail(overlay);
                     analysisFrames.clear();
                     JSONObject scan = new JSONObject().put("version", 2).put("device", Build.MODEL)
-                            .put("screw_head_diameter_mm", diameterMm).put("depth_enabled", depthEnabled)
+                            .put("screw_head_diameter_mm", diameterMm).put("depth_enabled", false)
                             .put("image_width", imageWidth == 0 ? JSONObject.NULL : imageWidth)
                             .put("image_height", imageHeight == 0 ? JSONObject.NULL : imageHeight)
-                            .put("frames", frames).put("depth_frames", depthFrames).put("complete", complete);
+                            .put("frames", frames).put("depth_frames", 0).put("complete", complete)
+                            .put("frame_files", new JSONArray().put("color.jpg").put("gray.png").put("frame.json"))
+                            .put("gray_frames", grayFrames);
+                    if (lock != null) scan.put("lock", lock);
+                    if (frameTimes != null) {
+                        double[] writer = FrameTimes.p50p95(writerMs, frames);
+                        double[] gray = FrameTimes.p50p95(pngMs, grayFrames);
+                        scan.put("debug_frame_times_ms", frameTimes
+                                .put("writer_frame", percentiles(writer)).put("writer_gray_png", percentiles(gray))
+                                .put("writer_busy_skips", busySkips).put("gray_png_total", grayTotalMs));
+                        Log.i(TAG, String.format(Locale.ROOT, "Writer ms (p50/p95): frame %.1f/%.1f, gray.png %.1f/%.1f"
+                                + " (%.0f total after the capture), busy skips %d", writer[0], writer[1], gray[0], gray[1],
+                                grayTotalMs, busySkips));
+                    }
                     writeEntry("scan.json", scan.toString().getBytes(StandardCharsets.UTF_8));
                 }
                 if (frames > 0) {
-                    String name = "ZylinderScan-" + System.currentTimeMillis() + ".zip";
-                    result = new Result(name, publish(name), frames, depthFrames, measurement, overlay);
+                    long now = System.currentTimeMillis();
+                    String name = "ZylinderScan-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT)
+                            .format(new Date(now)) + ".zip";
+                    boolean measured = measurement != null && measurement.ok()
+                            && Double.isFinite(measurement.leftMm()) && Double.isFinite(measurement.rightMm());
+                    ScanHistory.Entry draft = new ScanHistory.Entry(null, now, name, frames, durationMs, complete,
+                            measured, measured ? measurement.leftMm() : Double.NaN,
+                            measured ? measurement.rightMm() : Double.NaN,
+                            measurement == null ? null : measurement.failure(), complete ? null : note,
+                            true, diameterMm, 0);
+                    result = new Result(history.save(temporary, draft, overlay, thumbnail), overlay);
                 }
             } catch (Exception e) {
                 Log.e(TAG, "Could not save scan", e);
             } finally {
                 analysisFrames.clear();
+                png.end();
                 temporary.delete();
                 finished.accept(result);
             }
@@ -340,6 +488,38 @@ final class ScanArchive {
         }
     }
 
+    /** Small preview for the history list: the overlay when there is one, else a middle frame. */
+    private Bitmap thumbnail(Bitmap overlay) {
+        try {
+            if (overlay != null) return scaled(overlay, 0);
+            if (analysisFrames.isEmpty()) return null;
+            ScanFrame frame = analysisFrames.get(analysisFrames.size() / 2);
+            int step = Math.max(1, Math.max(frame.width, frame.height) / THUMB_SIDE);
+            int w = frame.width / step;
+            int h = frame.height / step;
+            int[] pixels = new int[w * h];
+            byte[] gray = frame.gray;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int v = gray[y * step * frame.width + x * step] & 0xFF;
+                    pixels[y * w + x] = 0xFF000000 | v << 16 | v << 8 | v;
+                }
+            }
+            return scaled(Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888), quarterTurns);
+        } catch (RuntimeException | OutOfMemoryError e) {
+            Log.w(TAG, "No thumbnail", e);
+            return null;
+        }
+    }
+
+    private static Bitmap scaled(Bitmap source, int quarterTurns) {
+        float scale = Math.min(1f, THUMB_SIDE / (float) Math.max(source.getWidth(), source.getHeight()));
+        Matrix matrix = new Matrix();
+        matrix.postScale(scale, scale);
+        matrix.postRotate(90 * quarterTurns);
+        return Bitmap.createBitmap(source, 0, 0, source.getWidth(), source.getHeight(), matrix, true);
+    }
+
     /** JSON has no NaN or infinity; such values become null. */
     private static Object number(double value) {
         return Double.isFinite(value) ? value : JSONObject.NULL;
@@ -362,29 +542,5 @@ final class ScanArchive {
         zip.putNextEntry(new ZipEntry(name));
         zip.write(data);
         zip.closeEntry();
-    }
-
-    private Uri publish(String name) throws IOException {
-        var resolver = context.getContentResolver();
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Downloads.DISPLAY_NAME, name);
-        values.put(MediaStore.Downloads.MIME_TYPE, "application/zip");
-        values.put(MediaStore.Downloads.RELATIVE_PATH, DOWNLOAD_PATH);
-        values.put(MediaStore.Downloads.IS_PENDING, 1);
-        Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-        if (uri == null) throw new IOException("Could not create download");
-        boolean published = false;
-        try {
-            try (OutputStream out = Objects.requireNonNull(resolver.openOutputStream(uri))) {
-                Files.copy(temporary.toPath(), out);
-            }
-            values.clear();
-            values.put(MediaStore.Downloads.IS_PENDING, 0);
-            if (resolver.update(uri, values, null, null) != 1) throw new IOException("Publish failed");
-            published = true;
-            return uri;
-        } finally {
-            if (!published) resolver.delete(uri, null, null);
-        }
     }
 }

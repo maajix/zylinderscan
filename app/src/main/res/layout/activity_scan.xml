@@ -36,6 +36,14 @@
         android:layout_gravity="bottom"
         android:background="@drawable/scrim_bottom" />
 
+    <!-- Scan guide: reticle before the lock is tapped, then target ring on the lock and the centre dot. -->
+    <dev.zylinderscan.AimView
+        android:id="@+id/aim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@string/aim_description"
+        android:importantForAccessibility="no" />
+
     <View
         android:id="@+id/dim"
         android:layout_width="match_parent"
@@ -154,6 +162,16 @@
             android:layout_height="80dp"
             android:layout_gravity="center"
             android:focusable="true" />
+
+        <ImageButton
+            android:id="@+id/history_button"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="end|center_vertical"
+            android:layout_marginEnd="76dp"
+            android:background="@drawable/bg_glass"
+            android:contentDescription="@string/history_open"
+            android:src="@drawable/ic_history" />
 
         <ImageButton
             android:id="@+id/help"
@@ -281,6 +299,7 @@
                     android:importantForAccessibility="no" />
 
                 <LinearLayout
+                    android:id="@+id/sheet_header"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="horizontal">
@@ -424,12 +443,147 @@
         </ScrollView>
     </dev.zylinderscan.MaxWidthLinearLayout>
 
+    <!-- History: saved scans, newest first; tapping one opens the result sheet. -->
+    <dev.zylinderscan.MaxWidthLinearLayout
+        android:id="@+id/history"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="center_horizontal"
+        android:elevation="8dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingTop="14dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="8dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/history_title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:accessibilityHeading="true"
+                    android:text="@string/history_title"
+                    android:textAppearance="@style/TextAppearance.Zs.Paper.Title" />
+
+                <TextView
+                    android:id="@+id/history_usage"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:accessibilityLiveRegion="polite"
+                    android:textAppearance="@style/TextAppearance.Zs.Paper.Note" />
+            </LinearLayout>
+
+            <ImageButton
+                android:id="@+id/history_close"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/action_close"
+                android:src="@drawable/ic_close"
+                android:tint="@color/ink" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:background="@color/ink"
+            android:alpha="0.12" />
+
+        <ListView
+            android:id="@+id/history_list"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:clipToPadding="false"
+            android:divider="@null"
+            android:paddingBottom="8dp" />
+
+        <TextView
+            android:id="@+id/history_empty"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:paddingStart="32dp"
+            android:paddingEnd="32dp"
+            android:text="@string/history_empty"
+            android:textAppearance="@style/TextAppearance.Zs.Paper.Note"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/history_clear"
+            style="@style/Widget.Zs.PaperButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="8dp"
+            android:text="@string/history_clear"
+            android:textColor="@color/ink_error" />
+    </dev.zylinderscan.MaxWidthLinearLayout>
+
+    <!-- Undo after deleting a scan from the history; the files are removed when it disappears. -->
+    <LinearLayout
+        android:id="@+id/undo"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:accessibilityLiveRegion="polite"
+        android:background="@drawable/bg_glass_card"
+        android:elevation="14dp"
+        android:gravity="center_vertical"
+        android:minHeight="52dp"
+        android:orientation="horizontal"
+        android:paddingStart="18dp"
+        android:paddingEnd="6dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/undo_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/history_deleted"
+            android:textColor="@color/on_glass"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/undo_action"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginStart="12dp"
+            android:background="?android:attr/selectableItemBackground"
+            android:minWidth="64dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="@string/history_undo"
+            android:textAllCaps="false"
+            android:textColor="@color/accent_yellow"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
     <!-- Control image: the analysed frame with the found circles, for checking real scans. -->
     <LinearLayout
         android:id="@+id/viewer"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="#F0000000"
+        android:elevation="12dp"
         android:clickable="true"
         android:orientation="vertical"
         android:visibility="gone">

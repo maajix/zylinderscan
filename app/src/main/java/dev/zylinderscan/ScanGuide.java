@@ -1,0 +1,222 @@
+package dev.zylinderscan;
+
+/**
+ * Scan guide (panorama style): after the lock was tapped, one hint at a time keeps it centred at about
+ * 30 cm and at camera height. Pure Java; the activity feeds it the geometry it measured with ARCore.
+ * Matrices are OpenGL style: 4x4, column-major, as ARCore's view and projection matrices.
+ */
+final class ScanGuide {
+    /** Camera height above or below the lock along gravity before a hint (m). */
+    static final double HEIGHT_TOLERANCE_M = 0.04;
+    /** Camera tilt up or down that counts as too high or too low (degrees). */
+    static final double MAX_PITCH_DEG = 20;
+    static final double MIN_DISTANCE_M = 0.25;
+    static final double MAX_DISTANCE_M = 0.35;
+    static final double TARGET_DISTANCE_M = 0.30;
+    /** The lock has to stay inside this middle part of the frame, per axis (0.5 = middle 50 %). */
+    static final double CENTER_FRACTION = 0.5;
+    /** A hint stays at least this long, so the pill does not flicker. */
+    static final long MIN_HINT_MS = 600;
+    /** Fallback anchor without any measured depth: this far along the tap ray. */
+    static final double ASSUMED_DISTANCE_M = 0.30;
+    /** Point cloud points within this angle around the tap ray count for its depth. */
+    static final double CLOUD_RAY_DEG = 2;
+    static final int CLOUD_MIN_POINTS = 3;
+    /** Anchor candidates outside this range are rejected (m). */
+    static final double MIN_ANCHOR_M = 0.08;
+    static final double MAX_ANCHOR_M = 1.5;
+
+    enum Hint { TAP, CENTER, LOWER, HIGHER, CLOSER, FARTHER, TOO_FAST, MORE_FRAMES, OK }
+
+    /** Where the lock is, seen from the middle of the picture: the way to turn the phone. */
+    enum Side { LEFT, RIGHT, UP, DOWN }
+
+    /** The side by the larger screen offset; behind the camera the direction is reversed. */
+    static Side side(boolean inFront, double ndcX, double ndcY) {
+        double x = inFront ? ndcX : -ndcX, y = inFront ? ndcY : -ndcY;
+        if (Math.abs(x) >= Math.abs(y)) return x < 0 ? Side.LEFT : Side.RIGHT;
+        return y > 0 ? Side.UP : Side.DOWN;
+    }
+
+    /**
+     * One measurement. ndcX/ndcY: the lock on screen, -1..1 each (x right, y up); inFront: not behind the
+     * camera. heightM: camera minus lock along gravity (positive = camera too high). pitchDeg: optical axis
+     * above (positive) or below the horizon. distanceKnown: false for the assumed fallback anchor.
+     */
+    record Input(boolean anchored, boolean inFront, double ndcX, double ndcY, double heightM, double distanceM,
+            boolean distanceKnown, double pitchDeg, boolean recording, boolean tooFast, boolean needMoreFrames) {
+        static Input unanchored() {
+            return new Input(false, false, 0, 0, 0, Double.NaN, false, 0, false, false, false);
+        }
+    }
+
+    private Hint shown;
+    private long shownSince;
+
+    /** The hint for this moment, without hysteresis. Exactly one, in this order. */
+    static Hint evaluate(Input in) {
+        if (!in.anchored()) return Hint.TAP;
+        if (!in.inFront() || Math.abs(in.ndcX()) > CENTER_FRACTION || Math.abs(in.ndcY()) > CENTER_FRACTION) {
+            return Hint.CENTER;
+        }
+        if (in.heightM() > HEIGHT_TOLERANCE_M) return Hint.LOWER;
+        if (in.heightM() < -HEIGHT_TOLERANCE_M) return Hint.HIGHER;
+        // Looking down at the lock means the camera is above it (and the other way round).
+        if (in.pitchDeg() < -MAX_PITCH_DEG) return Hint.LOWER;
+        if (in.pitchDeg() > MAX_PITCH_DEG) return Hint.HIGHER;
+        if (in.distanceKnown()) {
+            if (in.distanceM() > MAX_DISTANCE_M) return Hint.CLOSER;
+            if (in.distanceM() < MIN_DISTANCE_M) return Hint.FARTHER;
+        }
+        if (in.recording() && in.tooFast()) return Hint.TOO_FAST;
+        if (in.recording() && in.needMoreFrames()) return Hint.MORE_FRAMES;
+        return Hint.OK;
+    }
+
+    /**
+     * The hint to show: a new one replaces the shown one only after MIN_HINT_MS. Setting or losing the
+     * anchor (to or from TAP) switches at once.
+     */
+    Hint update(Input in, long nowMs) {
+        Hint next = evaluate(in);
+        if (shown == null || next == Hint.TAP || shown == Hint.TAP
+                || (next != shown && nowMs - shownSince >= MIN_HINT_MS)) {
+            if (next != shown) {
+                shown = next;
+                shownSince = nowMs;
+            }
+        }
+        return shown;
+    }
+
+    void reset() {
+        shown = null;
+    }
+
+    /** Pitch of a viewing direction against the plane normal to up (degrees, positive = up). */
+    static double pitchDeg(double[] forward, double[] up) {
+        double f = norm(forward), u = norm(up);
+        double sin = dot(forward, up) / (f * u);
+        return Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, sin))));
+    }
+
+    /** (camera - lock) along up, in the units of the positions. */
+    static double height(double[] camera, double[] lock, double[] up) {
+        return dot(sub(camera, lock), up) / norm(up);
+    }
+
+    static double distance(double[] a, double[] b) {
+        return norm(sub(a, b));
+    }
+
+    /** viewProjection = projection * view. Returns {ndcX, ndcY, w}; w <= 0 means behind the camera. */
+    static double[] project(double[] viewProjection, double[] point) {
+        double[] clip = transform(viewProjection, point[0], point[1], point[2], 1);
+        double w = clip[3];
+        if (Math.abs(w) < 1e-12) return new double[]{0, 0, w};
+        return new double[]{clip[0] / w, clip[1] / w, w};
+    }
+
+    /** The ray through a screen point: {originX, originY, originZ, dirX, dirY, dirZ}, direction unit length. */
+    static double[] ray(double[] inverseViewProjection, double ndcX, double ndcY) {
+        double[] near = transform(inverseViewProjection, ndcX, ndcY, -1, 1);
+        double[] far = transform(inverseViewProjection, ndcX, ndcY, 1, 1);
+        double[] a = {near[0] / near[3], near[1] / near[3], near[2] / near[3]};
+        double[] b = {far[0] / far[3], far[1] / far[3], far[2] / far[3]};
+        double[] d = sub(b, a);
+        double n = norm(d);
+        return new double[]{a[0], a[1], a[2], d[0] / n, d[1] / n, d[2] / n};
+    }
+
+    /** Point at distance t along a ray from ray(). */
+    static double[] along(double[] ray, double t) {
+        return new double[]{ray[0] + ray[3] * t, ray[1] + ray[4] * t, ray[2] + ray[5] * t};
+    }
+
+    /**
+     * Median distance along the ray of the cloud points (x, y, z, confidence per point) within
+     * CLOUD_RAY_DEG of it, from origin (the camera); NaN with fewer than CLOUD_MIN_POINTS such points.
+     */
+    static double cloudDepth(float[] points, int count, double[] origin, double[] direction) {
+        double cos = Math.cos(Math.toRadians(CLOUD_RAY_DEG));
+        double dn = norm(direction);
+        double[] depths = new double[count];
+        int m = 0;
+        for (int i = 0; i < count; i++) {
+            double x = points[4 * i] - origin[0], y = points[4 * i + 1] - origin[1], z = points[4 * i + 2] - origin[2];
+            double along = (x * direction[0] + y * direction[1] + z * direction[2]) / dn;
+            double length = Math.sqrt(x * x + y * y + z * z);
+            if (along <= 0 || along < cos * length) continue;
+            if (along < MIN_ANCHOR_M || along > MAX_ANCHOR_M) continue;
+            depths[m++] = along;
+        }
+        if (m < CLOUD_MIN_POINTS) return Double.NaN;
+        java.util.Arrays.sort(depths, 0, m);
+        return m % 2 == 1 ? depths[m / 2] : (depths[m / 2 - 1] + depths[m / 2]) / 2;
+    }
+
+    static double[] multiply(double[] a, double[] b) {
+        double[] r = new double[16];
+        for (int c = 0; c < 4; c++) {
+            for (int row = 0; row < 4; row++) {
+                double s = 0;
+                for (int k = 0; k < 4; k++) s += a[k * 4 + row] * b[c * 4 + k];
+                r[c * 4 + row] = s;
+            }
+        }
+        return r;
+    }
+
+    /** Inverse of a 4x4 matrix (Gauss-Jordan with partial pivoting); null if singular. */
+    static double[] invert(double[] m) {
+        double[][] a = new double[4][8];
+        for (int row = 0; row < 4; row++) {
+            for (int c = 0; c < 4; c++) a[row][c] = m[c * 4 + row];
+            a[row][4 + row] = 1;
+        }
+        for (int c = 0; c < 4; c++) {
+            int pivot = c;
+            for (int row = c + 1; row < 4; row++) if (Math.abs(a[row][c]) > Math.abs(a[pivot][c])) pivot = row;
+            if (Math.abs(a[pivot][c]) < 1e-12) return null;
+            double[] t = a[c];
+            a[c] = a[pivot];
+            a[pivot] = t;
+            double p = a[c][c];
+            for (int k = 0; k < 8; k++) a[c][k] /= p;
+            for (int row = 0; row < 4; row++) {
+                if (row == c) continue;
+                double f = a[row][c];
+                if (f != 0) for (int k = 0; k < 8; k++) a[row][k] -= f * a[c][k];
+            }
+        }
+        double[] r = new double[16];
+        for (int row = 0; row < 4; row++) for (int c = 0; c < 4; c++) r[c * 4 + row] = a[row][4 + c];
+        return r;
+    }
+
+    static double[] toDouble(float[] values) {
+        double[] r = new double[values.length];
+        for (int i = 0; i < values.length; i++) r[i] = values[i];
+        return r;
+    }
+
+    private static double[] transform(double[] m, double x, double y, double z, double w) {
+        return new double[]{
+                m[0] * x + m[4] * y + m[8] * z + m[12] * w,
+                m[1] * x + m[5] * y + m[9] * z + m[13] * w,
+                m[2] * x + m[6] * y + m[10] * z + m[14] * w,
+                m[3] * x + m[7] * y + m[11] * z + m[15] * w};
+    }
+
+    private static double[] sub(double[] a, double[] b) {
+        return new double[]{a[0] - b[0], a[1] - b[1], a[2] - b[2]};
+    }
+
+    private static double dot(double[] a, double[] b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    }
+
+    private static double norm(double[] a) {
+        return Math.sqrt(dot(a, a));
+    }
+}

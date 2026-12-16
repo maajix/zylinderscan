@@ -4,14 +4,16 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
+import android.net.Uri;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
-import android.net.Uri;
 import android.os.Build;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.Layout;
 import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -21,7 +23,9 @@ import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
 import android.text.style.TypefaceSpan;
+import android.util.TypedValue;
 import android.view.DisplayCutout;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -29,12 +33,15 @@ import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.text.NumberFormat;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 /** Renders the camera, analysis and result states of activity_scan.xml (mockup m11); holds no ARCore state. */
@@ -45,6 +52,14 @@ final class ScanScreen {
         void onCancelAnalysis();
         void onNewScan();
         void onShare(Uri uri);
+
+        /** The camera picture was tapped before a recording; x, y: 0..1 of the screen. */
+        void onAimTap(float x, float y);
+    }
+
+    /** The scan guide's hint for the pill, with the distance (cm) and, for CENTER, the side of the lock. */
+    record Guide(ScanGuide.Hint hint, int distanceCm, ScanGuide.Side side) {
+        static final Guide TAP = new Guide(ScanGuide.Hint.TAP, 0, ScanGuide.Side.LEFT);
     }
 
     /** Swing state for the UI, built on the GL thread from SweepTracker and the frame count. */
@@ -52,7 +67,7 @@ final class ScanScreen {
 
     static final int MIN_FRAMES = 40;
 
-    private enum Mode { PREPARING, READY, STARTING, RECORDING, ANALYSING, RESULT }
+    private enum Mode { PREPARING, READY, STARTING, RECORDING, ANALYSING, RESULT, HISTORY }
 
     private static final int[] STEP_NAMES = {R.string.step_left, R.string.step_faceplate, R.string.step_right};
 
@@ -67,6 +82,8 @@ final class ScanScreen {
     private final View pillDot;
     private final TextView pillText;
     private final View[] stepDots;
+    private final View pillSteps;
+    private final AimView aim;
     private final TextView message;
     private final GuideView guide;
     private final View controls;
@@ -91,16 +108,32 @@ final class ScanScreen {
     private final ImageView viewerImage;
     private final TextView viewerSaved;
 
-    private Mode mode = Mode.PREPARING;
+    // Volatile: the renderer reads mode and anchored to keep depth only on the aim screen.
+    private volatile Mode mode = Mode.PREPARING;
     private boolean tracking;
     private String notice;
     private String lastPill;
+    private CharSequence pillFull;
+    private CharSequence pillShort;
+    private boolean pillShortShown;
+    // Last dot colour, step and recording flag of the pill, and last frame count: redraw only on change.
+    private long pillStyle = -1;
+    // Pill look: the classic dot with steps, or a guide hint (glass, yellow, green) with an icon.
+    private static final int LOOK_CLASSIC = 0, LOOK_GLASS = 1, LOOK_YELLOW = 2, LOOK_GREEN = 3;
+    private int pillLook = LOOK_CLASSIC;
+    private int pillIcon;
+    private volatile boolean anchored;
+    private Guide lastGuide = Guide.TAP;
+    private int lastFrames = -1;
     private int lastGuidePercent = -1;
     private double screwMm = 9.2;
     private boolean innerLeft = true;
     private double leftMm;
     private double rightMm;
-    private Uri zipUri;
+    private final HistoryScreen history;
+    private final View historyButton;
+    private ScanHistory.Entry entry;
+    private boolean fromHistory;
 
     ScanScreen(Activity activity, Listener listener) {
         this.activity = activity;
@@ -114,6 +147,9 @@ final class ScanScreen {
         pillDot = find(R.id.pill_dot);
         pillText = find(R.id.pill_text);
         stepDots = new View[]{find(R.id.pill_step1), find(R.id.pill_step2), find(R.id.pill_step3)};
+        pillSteps = find(R.id.pill_steps);
+        aim = find(R.id.aim);
+        aim.setTapListener(listener::onAimTap);
         message = find(R.id.message);
         guide = find(R.id.guide);
         controls = find(R.id.controls);
@@ -152,14 +188,36 @@ final class ScanScreen {
         chip.setOnClickListener(view -> openScrewEditor());
         help.setOnClickListener(view -> showHelp());
         cancel.setOnClickListener(view -> listener.onCancelAnalysis());
+        history = new HistoryScreen(activity, new HistoryScreen.Listener() {
+            @Override public void onOpenEntry(ScanHistory.Entry e, Bitmap overlay) {
+                showEntry(e, overlay, true);
+            }
+
+            @Override public void onCloseHistory() {
+                showIdle(null);
+            }
+        });
+        historyButton = find(R.id.history_button);
+        historyButton.setOnClickListener(view -> showHistory());
         swap.setOnClickListener(view -> {
             innerLeft = !innerLeft;
             renderMeasured();
+            // The assignment is part of the saved scan.
+            if (entry != null) {
+                entry = entry.withInnerLeft(innerLeft);
+                history.update(entry);
+            }
         });
         find(R.id.new_scan).setOnClickListener(view -> listener.onNewScan());
-        find(R.id.share).setOnClickListener(view -> listener.onShare(zipUri));
+        find(R.id.share).setOnClickListener(view -> listener.onShare(
+                entry == null || history.store() == null ? null : history.store().shareUri(entry)));
         control.setOnClickListener(view -> openControlImage());
         find(R.id.viewer_close).setOnClickListener(view -> closeControlImage());
+
+        // Re-check after every layout: the pill's free width is only known once it is laid out.
+        pill.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> pill.post(this::fitPill));
+        keepTitleWhole(find(R.id.sheet_header), find(R.id.sheet_title));
+        fitTableLabels(find(R.id.table));
 
         applyInsets(find(R.id.root));
         updateChip();
@@ -223,6 +281,8 @@ final class ScanScreen {
         margins(cancel, 0, 0, 0, controlsBottom + dp(8));
         margins(analysis, left + dp(24), top + res.getDimensionPixelSize(R.dimen.sheet_top_gap), right + dp(24), controlsBottom + dp(72));
         margins(sheet, left + dp(10), top + res.getDimensionPixelSize(R.dimen.sheet_top_gap), right + dp(10), bottom + dp(10));
+        margins(find(R.id.history), left + dp(10), top + dp(10), right + dp(10), bottom + dp(10));
+        margins(find(R.id.undo), left + dp(16), 0, right + dp(16), bottom + dp(28));
         viewer.setPadding(left, top + dp(8), right, bottom);
     }
 
@@ -253,23 +313,32 @@ final class ScanScreen {
     void showIdle(String text) {
         mode = tracking ? Mode.READY : Mode.PREPARING;
         showLayer(Mode.READY);
-        if (tracking) setPill(R.color.dot_ready, str(R.string.pill_ready), str(R.string.pill_ready_hint), 0, false);
-        else setPill(R.color.dot_searching, str(R.string.pill_searching), str(R.string.pill_searching_hint), -1, false);
+        if (!tracking) {
+            setPill(R.color.dot_searching, str(R.string.pill_searching), str(R.string.pill_searching_hint), -1, false);
+        } else {
+            setGuidePill(anchored ? lastGuide : Guide.TAP, false, 0);
+        }
+        aim.setTapEnabled(tracking);
+        if (!tracking) aim.show(null);
+        else if (!anchored) aim.show(AimView.State.TAP);
         if (text == null) text = notice != null ? notice : tracking ? null : str(R.string.guide_prepare);
         showMessage(text);
         guide.showReady();
         guide.setContentDescription(str(R.string.guide_description_ready));
         lastGuidePercent = -1;
         shutter.showStart();
-        shutter.setEnabled(tracking);
+        // Start only once the lock is set: the guide needs it.
+        shutter.setEnabled(tracking && anchored);
         shutter.setContentDescription(str(R.string.action_start));
         chip.setEnabled(true);
         help.setVisibility(View.VISIBLE);
+        historyButton.setVisibility(View.VISIBLE);
         counter.setVisibility(View.GONE);
     }
 
     void showStarting() {
         mode = Mode.STARTING;
+        aim.setTapEnabled(false);
         showMessage(null);
         setPill(R.color.dot_recording, str(R.string.pill_starting), null, 0, true);
         shutter.setEnabled(false);
@@ -277,27 +346,23 @@ final class ScanScreen {
     }
 
     /** Called about 15 times per second while recording. */
-    void showRecording(Sweep s) {
+    void showRecording(Sweep s, Guide g) {
         if (mode != Mode.RECORDING) {
+            aim.setTapEnabled(false);
             mode = Mode.RECORDING;
             showLayer(Mode.RECORDING);
             showMessage(null);
             help.setVisibility(View.GONE);
+            historyButton.setVisibility(View.GONE);
             counter.setVisibility(View.VISIBLE);
+            lastFrames = -1;
             chip.setEnabled(false);
             shutter.setEnabled(true);
             shutter.setContentDescription(str(R.string.action_stop));
         }
         int step = Math.min(2, s.step());
-        String stepText = activity.getString(R.string.pill_step, step + 1, str(STEP_NAMES[step]));
-        if (s.tooFast()) {
-            setPill(R.color.dot_recording, str(R.string.pill_too_fast), stepText, step, true);
-        } else if (s.needMoreFrames()) {
-            setPill(R.color.dot_recording, str(R.string.pill_more_frames),
-                    activity.getString(R.string.pill_more_frames_hint, Math.max(0, MIN_FRAMES - s.frames())), step, true);
-        } else {
-            setPill(R.color.dot_recording, stepText, str(R.string.pill_step_hint), step, true);
-        }
+        // Exactly one hint: the guide decides, including the swing hints (too fast, more frames).
+        setGuidePill(g, true, Math.max(0, MIN_FRAMES - s.frames()));
         guide.showSweep(s.progress(), s.position(), s.progress() >= 1 ? 3 : step);
         shutter.showRecording(s.progress());
         int percent = Math.round(s.progress() * 10) * 10;
@@ -305,6 +370,8 @@ final class ScanScreen {
             lastGuidePercent = percent;
             guide.setContentDescription(activity.getString(R.string.guide_description, percent));
         }
+        if (s.frames() == lastFrames) return;
+        lastFrames = s.frames();
         SpannableStringBuilder text = new SpannableStringBuilder(Integer.toString(s.frames()));
         int start = text.length();
         text.append('/').append(Integer.toString(MIN_FRAMES));
@@ -328,17 +395,19 @@ final class ScanScreen {
         mode = Mode.ANALYSING;
         showLayer(Mode.ANALYSING);
         setPill(R.color.dot_analysing, str(R.string.pill_analysing), activity.getString(R.string.pill_frames, frames), 3, false);
-        analysisDrawing.showPending(screwLabel());
+        analysisDrawing.showPending(screwLabel(screwMm));
     }
 
-    /** partialMessage explains an incomplete capture (stopped or swing too short); null for a complete one. */
-    void showResult(boolean complete, ScanArchive.Result r, long durationMs, String partialMessage) {
+    /** A saved scan, just finished or opened from the history (then Back returns to the list). */
+    void showEntry(ScanHistory.Entry e, Bitmap overlay, boolean openedFromHistory) {
         mode = Mode.RESULT;
+        fromHistory = openedFromHistory;
+        entry = e;
         showLayer(Mode.RESULT);
-        CylinderAnalyzer.Measurement m = r.measurement();
-        boolean valid = m != null && m.ok() && Double.isFinite(m.leftMm()) && Double.isFinite(m.rightMm());
-        int seconds = (int) Math.round(durationMs / 1000.0);
-        String framesTime = activity.getString(R.string.pill_frames_time, r.frames(), seconds);
+        boolean valid = e.measured();
+        boolean complete = e.complete();
+        int seconds = (int) Math.round(e.durationMs() / 1000.0);
+        String framesTime = activity.getString(R.string.pill_frames_time, e.frames(), seconds);
         if (valid) setPill(R.color.dot_ready, str(R.string.pill_done), framesTime, 3, false);
         else if (!complete) setPill(R.color.dot_searching, str(R.string.pill_stopped), framesTime, 3, false);
         else setPill(R.color.dot_searching, str(R.string.pill_failed), framesTime, 3, false);
@@ -350,30 +419,28 @@ final class ScanScreen {
 
         if (valid) {
             sheetMessage.setVisibility(View.GONE);
-            leftMm = m.leftMm();
-            rightMm = m.rightMm();
-            innerLeft = true;
+            leftMm = e.leftMm();
+            rightMm = e.rightMm();
+            innerLeft = e.innerLeft();
             renderMeasured();
         } else {
-            String failure = m == null || m.failure() == null ? "" : m.failure().trim();
+            String failure = e.failure() == null ? "" : e.failure().trim();
             String text;
-            if (!complete) text = partialMessage;
-            else if (m == null) text = str(R.string.error_not_saved);
-            else if (m.ok() || failure.isEmpty()) text = str(R.string.result_no_values);
+            if (!complete) text = e.note() != null ? e.note() : str(R.string.result_stopped);
+            else if (failure.isEmpty()) text = str(R.string.result_no_values);
             else text = activity.getString(R.string.result_failed, failure);
             sheetMessage.setText(text);
             sheetMessage.setVisibility(View.VISIBLE);
-            drawing.showEmpty(screwLabel());
+            drawing.showEmpty(screwLabel(e.screwMm()));
             drawing.setContentDescription(str(R.string.drawing_description_empty));
             tableTotal.setText("–");
         }
         swap.setVisibility(valid ? View.VISIBLE : View.GONE);
         tableCapture.setText(framesTime);
-        tableDate.setText(new SimpleDateFormat("dd.MM.yyyy", Locale.GERMANY).format(new Date()));
-        viewerImage.setImageBitmap(r.overlay());
-        viewerSaved.setText(activity.getString(R.string.saved, ScanArchive.DOWNLOAD_PATH + "/" + r.name()));
-        control.setVisibility(r.overlay() == null ? View.INVISIBLE : View.VISIBLE);
-        zipUri = r.uri();
+        tableDate.setText(new SimpleDateFormat("dd.MM.yyyy", Locale.GERMANY).format(new Date(e.createdAt())));
+        viewerImage.setImageBitmap(overlay);
+        viewerSaved.setText(activity.getString(R.string.saved, e.name()));
+        control.setVisibility(overlay == null ? View.INVISIBLE : View.VISIBLE);
         sheetScroll.scrollTo(0, 0);
     }
 
@@ -381,7 +448,7 @@ final class ScanScreen {
     private void renderMeasured() {
         long left = Math.round(leftMm * 10);
         long right = Math.round(rightMm * 10);
-        drawing.showMeasured(tenths(left), tenths(right), innerLeft, screwLabel());
+        drawing.showMeasured(tenths(left), tenths(right), innerLeft, screwLabel(entry == null ? screwMm : entry.screwMm()));
         String inner = str(R.string.badge_inner);
         String outer = str(R.string.badge_outer);
         drawing.setContentDescription(activity.getString(R.string.drawing_description,
@@ -390,12 +457,73 @@ final class ScanScreen {
         tableTotal.setText(activity.getString(R.string.value_mm, tenths(left + right)));
     }
 
-    /** Shows the views of one stage: camera controls, analysis card or result sheet. */
+    /** Storage for the history; the demo mode passes an in-memory one. */
+    void setHistoryStore(HistoryStore store) {
+        history.setStore(store);
+    }
+
+    /** The app goes to the background: a deletion waiting for undo becomes final. */
+    void onStop() {
+        history.commitPending();
+    }
+
+    void showHistory() {
+        if (mode != Mode.READY && mode != Mode.PREPARING && mode != Mode.RESULT) return;
+        mode = Mode.HISTORY;
+        showLayer(Mode.HISTORY);
+    }
+
+    /** The lock was set (or cleared for a new scan); the shutter needs it. */
+    void setAnchored(boolean value) {
+        anchored = value;
+        lastGuide = Guide.TAP;
+        if (mode != Mode.READY) return;
+        shutter.setEnabled(tracking && anchored);
+        if (!anchored) {
+            setGuidePill(Guide.TAP, false, 0);
+            aim.show(AimView.State.TAP);
+        }
+    }
+
+    /** About 15 times per second before the recording, once the lock is set. */
+    void showAim(Guide g) {
+        if (mode != Mode.READY || !anchored) return;
+        lastGuide = g;
+        setGuidePill(g, false, 0);
+    }
+
+    /** Target ring and dot; any thread (the renderer calls it every frame). */
+    AimView aim() {
+        return aim;
+    }
+
+    /** Camera screen without a capture (no result, history or analysis on top). */
+    boolean showsCamera() {
+        return mode == Mode.PREPARING || mode == Mode.READY;
+    }
+
+    /** Camera screen waiting for the lock tap; any thread. */
+    boolean aiming() {
+        return showsCamera() && !anchored;
+    }
+
+    /** Demo hooks. */
+    HistoryScreen historyScreen() {
+        return history;
+    }
+
+    /** Shows the views of one stage: camera controls, analysis card, result sheet or history. */
     private void showLayer(Mode stage) {
-        boolean camera = stage != Mode.ANALYSING && stage != Mode.RESULT;
+        boolean camera = stage != Mode.ANALYSING && stage != Mode.RESULT && stage != Mode.HISTORY;
+        pill.setVisibility(stage == Mode.HISTORY ? View.GONE : View.VISIBLE);
+        if (stage == Mode.HISTORY) history.show();
+        else if (history.isShown()) history.hide();
+        if (stage != Mode.RESULT) entry = null;
         int cameraVisible = camera ? View.VISIBLE : View.GONE;
         guide.setVisibility(cameraVisible);
         controls.setVisibility(cameraVisible);
+        aim.setVisibility(cameraVisible);
+        if (!camera) aim.setTapEnabled(false);
         scrimTop.setVisibility(View.VISIBLE);
         scrimBottom.setVisibility(cameraVisible);
         dim.setVisibility(camera ? View.GONE : View.VISIBLE);
@@ -412,21 +540,107 @@ final class ScanScreen {
     }
 
     /** Dot colour, bold state and muted hint; currentStep -1 none, 0..2 current, 3 all done. */
+    /** Guide hint in the pill: one icon, the hint in bold and an optional detail. */
+    private void setGuidePill(Guide g, boolean recording, int framesMissing) {
+        switch (g.hint()) {
+            case TAP -> setHintPill(LOOK_GLASS, R.drawable.ic_hint_tap, str(R.string.hint_tap), str(R.string.hint_tap_detail));
+            case LOWER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_down, str(R.string.hint_lower), null);
+            case HIGHER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_up, str(R.string.hint_higher), null);
+            case CLOSER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_closer, str(R.string.hint_closer),
+                    activity.getString(R.string.hint_distance, g.distanceCm(), 30));
+            case FARTHER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_farther, str(R.string.hint_farther),
+                    activity.getString(R.string.hint_distance, g.distanceCm(), 30));
+            case CENTER -> setHintPill(LOOK_YELLOW, switch (g.side()) {
+                case LEFT -> R.drawable.ic_hint_left;
+                case RIGHT -> R.drawable.ic_hint_right;
+                case UP -> R.drawable.ic_hint_up;
+                case DOWN -> R.drawable.ic_hint_down;
+            }, str(R.string.hint_center), null);
+            case TOO_FAST -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_slow, str(R.string.pill_too_fast), null);
+            case MORE_FRAMES -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_back, str(R.string.pill_more_frames),
+                    activity.getString(R.string.pill_more_frames_hint, framesMissing));
+            case OK -> setHintPill(LOOK_GREEN, R.drawable.ic_hint_ok, str(R.string.hint_ok),
+                    str(recording ? R.string.hint_ok_recording : R.string.hint_ok_aiming));
+        }
+    }
+
+    private void setHintPill(int look, int icon, String state, String hint) {
+        int muted = look == LOOK_GLASS ? activity.getColor(R.color.on_glass_muted)
+                : GuideView.withAlpha(activity.getColor(R.color.ink), 0.72f);
+        setPillText(look, state, hint, muted);
+        if (look == pillLook && icon == pillIcon) return;
+        pillLook = look;
+        pillIcon = icon;
+        pillStyle = -1;
+        if (look == LOOK_GLASS) {
+            pill.setBackgroundResource(R.drawable.bg_glass);
+        } else {
+            GradientDrawable background = new GradientDrawable();
+            background.setCornerRadius(dp(999));
+            background.setColor(activity.getColor(look == LOOK_GREEN ? R.color.dot_ready : R.color.accent_yellow));
+            pill.setBackground(background);
+        }
+        pillDot.setBackgroundResource(icon);
+        resize(pillDot, dp(20));
+        pillText.setTextColor(activity.getColor(look == LOOK_GLASS ? R.color.on_glass : R.color.ink));
+        pillSteps.setVisibility(View.GONE);
+    }
+
+    private static void resize(View view, int size) {
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        if (params.width == size && params.height == size) return;
+        params.width = size;
+        params.height = size;
+        view.setLayoutParams(params);
+    }
+
     private void setPill(int dotColor, String state, String hint, int currentStep, boolean recording) {
+        if (pillLook != LOOK_CLASSIC) {
+            pillLook = LOOK_CLASSIC;
+            pillIcon = 0;
+            pillStyle = -1;
+            pill.setBackgroundResource(R.drawable.bg_glass);
+            resize(pillDot, dp(14));
+            pillText.setTextColor(activity.getColor(R.color.on_glass));
+            pillSteps.setVisibility(View.VISIBLE);
+        }
+        setPillText(LOOK_CLASSIC, state, hint, activity.getColor(R.color.on_glass_muted));
+        setPillStyle(dotColor, currentStep, recording);
+    }
+
+    /** Bold state and muted hint; the pill keeps the full text for TalkBack when it shows only the state. */
+    private void setPillText(int look, String state, String hint, int mutedColor) {
         String plain = hint == null ? state : state + " · " + hint;
-        if (!plain.equals(lastPill)) {
-            lastPill = plain;
+        String key = look + plain;
+        if (!key.equals(lastPill)) {
+            lastPill = key;
             SpannableString text = new SpannableString(plain);
             text.setSpan(new StyleSpan(Typeface.BOLD), 0, state.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             if (hint != null) {
                 int start = state.length() + 1;
-                text.setSpan(new ForegroundColorSpan(activity.getColor(R.color.on_glass_muted)), start, plain.length(),
+                text.setSpan(new ForegroundColorSpan(mutedColor), start, plain.length(),
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 text.setSpan(new TypefaceSpan("sans-serif"), start, plain.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
-            pillText.setText(text);
+            pillFull = text;
+            if (hint == null) {
+                pillShort = text;
+            } else {
+                SpannableString state1 = new SpannableString(state);
+                state1.setSpan(new StyleSpan(Typeface.BOLD), 0, state.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                pillShort = state1;
+            }
+            pillText.setText(pillFull);
+            pillShortShown = false;
+            fitPill();
             pill.setContentDescription(plain);
         }
+    }
+
+    private void setPillStyle(int dotColor, int currentStep, boolean recording) {
+        long style = ((long) dotColor << 8) | ((currentStep + 1L) << 1) | (recording ? 1 : 0);
+        if (style == pillStyle) return;
+        pillStyle = style;
         int color = activity.getColor(dotColor);
         GradientDrawable halo = oval(GuideView.withAlpha(color, 0.3f));
         LayerDrawable dot = new LayerDrawable(new Drawable[]{halo, oval(color)});
@@ -449,6 +663,71 @@ final class ScanScreen {
         }
     }
 
+    /** The pill stays one line: the muted hint is dropped when state and hint do not fit side by side. */
+    private void fitPill() {
+        View parent = (View) pill.getParent();
+        if (pillFull == null || pill.getWidth() == 0 || parent.getWidth() == 0) return;
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) pill.getLayoutParams();
+        int chrome = pill.getWidth() - pillText.getWidth();
+        int available = parent.getWidth() - params.leftMargin - params.rightMargin - chrome
+                - pillText.getCompoundPaddingLeft() - pillText.getCompoundPaddingRight();
+        // A flag, not text identity: TextView copies spanned text, and a needless setText would re-trigger layout.
+        boolean tooWide = Layout.getDesiredWidth(pillFull, pillText.getPaint()) > available;
+        if (tooWide == pillShortShown) return;
+        pillShortShown = tooWide;
+        pillText.setText(tooWide ? pillShort : pillFull);
+    }
+
+    /** Large font scales: the stamp moves below the title instead of breaking "Maßzeichnung" mid-word. */
+    private static void keepTitleWhole(LinearLayout header, TextView title) {
+        header.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> {
+            if (header.getOrientation() != LinearLayout.HORIZONTAL || title.getLayout() == null
+                    || title.getLayout().getLineCount() <= 1) return;
+            header.post(() -> {
+                header.setOrientation(LinearLayout.VERTICAL);
+                View stamp = header.getChildAt(1);
+                LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) stamp.getLayoutParams();
+                params.gravity = Gravity.START;
+                params.setMarginStart(0);
+                params.topMargin = Math.round(8 * header.getResources().getDisplayMetrics().density);
+                stamp.setLayoutParams(params);
+                LinearLayout.LayoutParams block = (LinearLayout.LayoutParams) header.getChildAt(0).getLayoutParams();
+                block.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                block.weight = 0;
+                header.getChildAt(0).setLayoutParams(block);
+            });
+        });
+    }
+
+    /** Large font scales: the small caps labels of the table shrink together instead of breaking ("GESAM/T"). */
+    private static void fitTableLabels(ViewGroup table) {
+        List<TextView> labels = new ArrayList<>();
+        for (int i = 0; i < table.getChildCount(); i++) {
+            if (table.getChildAt(i) instanceof ViewGroup cell && cell.getChildAt(0) instanceof TextView label) {
+                labels.add(label);
+            }
+        }
+        if (labels.isEmpty()) return;
+        float base = labels.get(0).getTextSize();
+        Paint paint = new Paint();
+        table.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> table.post(() -> {
+            float scale = 1;
+            for (TextView label : labels) {
+                View cell = (View) label.getParent();
+                int available = cell.getWidth() - cell.getPaddingLeft() - cell.getPaddingRight();
+                if (available <= 0) return;
+                CharSequence text = label.getTransformationMethod() == null ? label.getText()
+                        : label.getTransformationMethod().getTransformation(label.getText(), label);
+                paint.set(label.getPaint());
+                paint.setTextSize(base);
+                scale = Math.min(scale, available / paint.measureText(text.toString()));
+            }
+            float size = base * scale;
+            if (Math.abs(labels.get(0).getTextSize() - size) < 0.5f) return;
+            for (TextView label : labels) label.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
+        }));
+    }
+
     private static GradientDrawable oval(int color) {
         GradientDrawable d = new GradientDrawable();
         d.setShape(GradientDrawable.OVAL);
@@ -457,7 +736,7 @@ final class ScanScreen {
     }
 
     private void onShutter() {
-        if (mode == Mode.READY) listener.onStartScan(screwMm);
+        if (mode == Mode.READY && anchored) listener.onStartScan(screwMm);
         else if (mode == Mode.RECORDING) listener.onStopScan();
     }
 
@@ -481,9 +760,19 @@ final class ScanScreen {
 
     /** Back closes the control image first. */
     boolean onBack() {
-        if (viewer.getVisibility() != View.VISIBLE) return false;
-        closeControlImage();
-        return true;
+        if (viewer.getVisibility() == View.VISIBLE) {
+            closeControlImage();
+            return true;
+        }
+        if (mode == Mode.RESULT && fromHistory) {
+            showHistory();
+            return true;
+        }
+        if (mode == Mode.HISTORY || mode == Mode.RESULT) {
+            showIdle(null);
+            return true;
+        }
+        return false;
     }
 
     void openScrewEditor() {
@@ -549,8 +838,8 @@ final class ScanScreen {
         chip.setContentDescription(activity.getString(R.string.screw_chip_description, value));
     }
 
-    private String screwLabel() {
-        return activity.getString(R.string.drawing_screw, format(screwMm)).toUpperCase(Locale.GERMANY);
+    private String screwLabel(double mm) {
+        return activity.getString(R.string.drawing_screw, format(mm)).toUpperCase(Locale.GERMANY);
     }
 
     private String str(int id) {

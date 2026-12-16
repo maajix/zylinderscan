@@ -20,10 +20,11 @@ import javax.imageio.ImageIO;
 
 /**
  * Loads an app scan ZIP (see README): scan.json plus frames/<n>/color.jpg and frames/<n>/frame.json.
- * Depth files are ignored. "gravity_up_in_anchor" is optional; without it ScanFrame.up is null.
+ * frames/<n>/gray.png (since 0.2-b4) is the exact analyzer input and is used instead of the JPEG's luma
+ * when present. Depth files are ignored. "gravity_up_in_anchor" is optional; without it ScanFrame.up is null.
  */
 final class ScanZipReader {
-    private static final Pattern FRAME_ENTRY = Pattern.compile("frames/(\\d+)/(color\\.jpg|frame\\.json)");
+    private static final Pattern FRAME_ENTRY = Pattern.compile("frames/(\\d+)/(color\\.jpg|frame\\.json|gray\\.png)");
 
     /** screwDiameterMm is null when scan.json has no value. */
     record Scan(List<ScanFrame> frames, Double screwDiameterMm, String device, boolean complete, List<String> warnings) {}
@@ -43,8 +44,12 @@ final class ScanZipReader {
                 }
                 Matcher m = FRAME_ENTRY.matcher(entry.getName());
                 if (!m.matches()) continue;
-                ZipEntry[] pair = byFrame.computeIfAbsent(Integer.parseInt(m.group(1)), k -> new ZipEntry[2]);
-                pair[m.group(2).equals("color.jpg") ? 0 : 1] = entry;
+                ZipEntry[] pair = byFrame.computeIfAbsent(Integer.parseInt(m.group(1)), k -> new ZipEntry[3]);
+                pair[switch (m.group(2)) {
+                    case "color.jpg" -> 0;
+                    case "frame.json" -> 1;
+                    default -> 2;
+                }] = entry;
             }
             Double diameter = null;
             String device = null;
@@ -59,12 +64,12 @@ final class ScanZipReader {
             List<ScanFrame> frames = new ArrayList<>();
             for (Map.Entry<Integer, ZipEntry[]> f : byFrame.entrySet()) {
                 ZipEntry[] pair = f.getValue();
-                if (pair[0] == null || pair[1] == null) {
+                if ((pair[0] == null && pair[2] == null) || pair[1] == null) {
                     warnings.add("Bild " + f.getKey() + " unvollständig, übersprungen");
                     continue;
                 }
                 frames.add(frame(f.getKey(), object(Json.parse(text(zip, pair[1])), pair[1].getName()),
-                        zip, pair[0], warnings));
+                        zip, pair[2] != null ? pair[2] : pair[0], warnings));
             }
             return new Scan(frames, diameter, device, complete, warnings);
         }
@@ -76,7 +81,7 @@ final class ScanZipReader {
         try (InputStream in = zip.getInputStream(color)) {
             image = ImageIO.read(in);
         }
-        if (image == null) throw new IOException(color.getName() + ": JPEG nicht lesbar");
+        if (image == null) throw new IOException(color.getName() + ": Bild nicht lesbar");
         int w = image.getWidth(), h = image.getHeight();
         int metaW = (int) number(meta, "width"), metaH = (int) number(meta, "height");
         if (metaW != w || metaH != h) {

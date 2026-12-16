@@ -1,7 +1,5 @@
 package dev.zylinderscan;
 
-import java.nio.ByteBuffer;
-
 final class ScanPixels {
     static Double diameter(String text) {
         String value = text.trim().replace(',', '.');
@@ -14,22 +12,20 @@ final class ScanPixels {
         return mm;
     }
 
-    static void copyPlane(ByteBuffer source, int rowStride, int pixelStride, int width,
+    /** Array version of copyPlane for planes already copied off the camera image; start is the first byte. */
+    static void copyPlane(byte[] source, int start, int rowStride, int pixelStride, int width,
             int height, int bytesPerPixel, byte[] output, int offset, int outputStride) {
-        int start = source.position();
         for (int y = 0; y < height; y++) {
             int row = start + y * rowStride;
             if (pixelStride == bytesPerPixel && outputStride == bytesPerPixel) {
                 int rowBytes = width * bytesPerPixel;
-                source.position(row);
-                source.get(output, offset, rowBytes);
+                System.arraycopy(source, row, output, offset, rowBytes);
                 offset += rowBytes;
                 continue;
             }
             for (int x = 0; x < width; x++, offset += outputStride) {
-                for (int b = 0; b < bytesPerPixel; b++) {
-                    output[offset + b] = source.get(row + x * pixelStride + b);
-                }
+                int pixel = row + x * pixelStride;
+                for (int b = 0; b < bytesPerPixel; b++) output[offset + b] = source[pixel + b];
             }
         }
     }
