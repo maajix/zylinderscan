@@ -143,6 +143,11 @@ final class CylinderAnalyzer {
             screwB[k] = Geo.dot(Geo.sub(screws.get(k).fit().circle().center(), screwRef), up0) * 1000;
         }
 
+        if (debug != null) {
+            StringBuilder sbB = new StringBuilder();
+            for (double b : screwB) sbB.append(fmt(" %.1f", b));
+            debug.printf(Locale.ROOT, "axes n0=%.5f,%.5f,%.5f screwB=%s%n", n0[0], n0[1], n0[2], sbB);
+        }
         // 1) Round rosettes on both sides on one gated axis.
         List<RosetteFinder.Track[]> pairs = new ArrayList<>();
         for (RosetteFinder.Track l : strong(sideTracks.get(0))) {
@@ -200,6 +205,13 @@ final class CylinderAnalyzer {
                     fit = CircleFit.refine(c0, fitFrames, 180, new double[]{6, 4, 3, 2.5, 2.5}, 3, 0.0008);
                 }
                 double coverage = fit == null ? 0 : fit.used() / (180.0 * Math.max(1, fit.frames()));
+                if (fit != null && debug != null) {
+                    StringBuilder ids = new StringBuilder();
+                    for (ScanFrame f : fitFrames) ids.append(ids.length() == 0 ? "" : ",").append(f.index);
+                    double[] cc = fit.circle().center(), nn = fit.circle().normal();
+                    debug.printf(Locale.ROOT, "rosettefit %d %.7f %.7f %.7f %.7f %.7f %.7f %.7f %s%n", side, cc[0], cc[1], cc[2],
+                            nn[0], nn[1], nn[2], fit.circle().radius(), ids);
+                }
                 if (fit != null) {
                     rosetteNote = fmt("s0=%.1f r=%.2fmm frames=%d used=%d cover=%.2f rms=%.2fpx sigN=%.2fdeg", outer.s(),
                             fit.circle().radius() * 1000, fit.frames(), fit.used(), coverage, fit.rmsPx(), fit.sigmaNormalDeg());

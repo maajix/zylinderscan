@@ -11,7 +11,9 @@ import android.util.Log;
 import com.google.ar.core.CameraIntrinsics;
 import com.google.ar.core.Coordinates2d;
 import com.google.ar.core.Frame;
+import com.google.ar.core.ImageMetadata;
 import com.google.ar.core.Pose;
+import com.google.ar.core.exceptions.MetadataNotFoundException;
 import com.google.ar.core.exceptions.NotYetAvailableException;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -106,6 +108,29 @@ final class ScanArchive {
      * (frames) and how many depth images it got.
      */
     /** extra: further lock keys (triangulation, per-try log), copied as they are; may be null. */
+    /** Lens focus (diopters, 1/m), exposure and auto-focus state of one camera image, where the device reports them. */
+    private static void putImageMetadata(JSONObject out, Frame frame) {
+        ImageMetadata md;
+        try {
+            md = frame.getImageMetadata();
+        } catch (NotYetAvailableException | RuntimeException e) {
+            return;
+        }
+        try {
+            float d = md.getFloat(ImageMetadata.LENS_FOCUS_DISTANCE);
+            if (Float.isFinite(d)) out.put("lens_focus_distance_diopters", (double) d);
+        } catch (MetadataNotFoundException | JSONException | RuntimeException ignored) {
+        }
+        try {
+            out.put("exposure_time_ns", md.getLong(ImageMetadata.SENSOR_EXPOSURE_TIME));
+        } catch (MetadataNotFoundException | JSONException | RuntimeException ignored) {
+        }
+        try {
+            out.put("af_mode", md.getByte(ImageMetadata.CONTROL_AF_MODE)).put("af_state", md.getByte(ImageMetadata.CONTROL_AF_STATE));
+        } catch (MetadataNotFoundException | JSONException | RuntimeException ignored) {
+        }
+    }
+
     void setLock(float[] pointInAnchor, String method, long waitMs, int tries, int depthImages, JSONObject extra) {
         try {
             lock = new JSONObject().put("point_in_anchor_m", new JSONArray(pointInAnchor)).put("method", method)
@@ -212,6 +237,7 @@ final class ScanArchive {
                     .put("camera_to_anchor_translation_m", new JSONArray(translation))
                     .put("camera_to_anchor_rotation_xyzw", new JSONArray(quaternion))
                     .put("gravity_up_in_anchor", new JSONArray(gravityUp));
+            putImageMetadata(metadata, frame);
             if (queued == 0) quarterTurns = previewQuarterTurns(frame, principal);
             queued++;
 
@@ -413,8 +439,7 @@ final class ScanArchive {
                             .put("frames", frames).put("depth_frames", 0).put("complete", complete)
                             .put("frame_files", new JSONArray().put("color.jpg").put("gray.png").put("frame.json"))
                             .put("gray_frames", grayFrames);
-                    if (lock != null) scan.put("lock", lock);
-                    if (frameTimes != null) {
+                    if (lock != null) scan.put("lock", lock);                    if (frameTimes != null) {
                         double[] writer = FrameTimes.p50p95(writerMs, frames);
                         double[] gray = FrameTimes.p50p95(pngMs, grayFrames);
                         scan.put("debug_frame_times_ms", frameTimes
