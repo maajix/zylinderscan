@@ -19,9 +19,9 @@ import java.util.zip.ZipFile;
 import javax.imageio.ImageIO;
 
 /**
- * Loads an app scan ZIP (see README): scan.json plus frames/<n>/color.jpg and frames/<n>/frame.json.
- * frames/<n>/gray.png (since 0.2-b4) is the exact analyzer input and is used instead of the JPEG's luma
- * when present. Depth files are ignored. "gravity_up_in_anchor" is optional; without it ScanFrame.up is null.
+ * Loads an app scan ZIP (see README): scan.json plus frames/<n>/frame.json and the pixels of each frame.
+ * frames/<n>/gray.png (since 0.2-b4) is the exact analyzer input; since 0.2-b12 it is the only image per frame.
+ * frames/<n>/color.jpg (up to 0.2-b11) is read only when gray.png is missing (scans before 0.2-b4). Depth files are ignored. "gravity_up_in_anchor" is optional; without it ScanFrame.up is null.
  */
 final class ScanZipReader {
     private static final Pattern FRAME_ENTRY = Pattern.compile("frames/(\\d+)/(color\\.jpg|frame\\.json|gray\\.png)");

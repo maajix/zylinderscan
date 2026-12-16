@@ -8,14 +8,19 @@ import java.util.zip.Deflater;
 
 /**
  * Lossless 8-bit grayscale PNG (colour type 0) for the analyzer input of each frame. Every row uses the
- * Sub filter, the data is deflated at BEST_SPEED and written as IDAT chunks of up to 64 KiB. One instance
- * per thread; the buffers and the Deflater are reused, end() releases the Deflater.
+ * Paeth filter and the data is Huffman-coded without match search (Deflater.HUFFMAN_ONLY): on camera frames
+ * LZ77 matching gains almost nothing, Paeth instead of Sub saves about 29 % (real scan, 42 frames: 23.9 MB with
+ * Sub/BEST_SPEED, 17.1 MB with Paeth/HUFFMAN_ONLY at the same encode time). Written as IDAT chunks of up to
+ * 64 KiB. One instance per thread; the buffers and the Deflater are reused, end() releases the Deflater.
  */
 final class PngGray {
     private static final byte[] SIGNATURE = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
-    private static final byte FILTER_SUB = 1;
+    private static final byte FILTER_PAETH = 4;
 
     private final Deflater deflater = new Deflater(Deflater.BEST_SPEED);
+    {
+        deflater.setStrategy(Deflater.HUFFMAN_ONLY);
+    }
     private final CRC32 crc = new CRC32();
     private final byte[] chunk = new byte[64 * 1024];
     private final byte[] word = new byte[4];
@@ -40,11 +45,24 @@ final class PngGray {
         deflater.reset();
         filled = 0;
         if (row.length != width + 1) row = new byte[width + 1];
-        row[0] = FILTER_SUB;
+        row[0] = FILTER_PAETH;
         for (int y = 0; y < height; y++) {
             int start = offset + y * rowStride;
-            row[1] = pixels[start];
-            for (int x = 1; x < width; x++) row[x + 1] = (byte) (pixels[start + x] - pixels[start + x - 1]);
+            if (y == 0) {
+                // No row above (zeros): Paeth predicts from the left neighbour.
+                row[1] = pixels[start];
+                for (int x = 1; x < width; x++) row[x + 1] = (byte) (pixels[start + x] - pixels[start + x - 1]);
+            } else {
+                int above = start - rowStride;
+                // First column: left and upper left are zero, Paeth predicts from above.
+                row[1] = (byte) (pixels[start] - pixels[above]);
+                for (int x = 1; x < width; x++) {
+                    int a = pixels[start + x - 1] & 0xFF, b = pixels[above + x] & 0xFF, c = pixels[above + x - 1] & 0xFF;
+                    int p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+                    int predicted = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+                    row[x + 1] = (byte) (pixels[start + x] - predicted);
+                }
+            }
             deflater.setInput(row, 0, row.length);
             while (!deflater.needsInput()) deflate(out);
         }

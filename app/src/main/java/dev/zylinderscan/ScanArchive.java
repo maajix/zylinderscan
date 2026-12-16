@@ -1,10 +1,7 @@
 package dev.zylinderscan;
 
 import android.graphics.Bitmap;
-import android.graphics.ImageFormat;
 import android.graphics.Matrix;
-import android.graphics.Rect;
-import android.graphics.YuvImage;
 import android.media.Image;
 import android.os.Build;
 import android.util.Log;
@@ -257,8 +254,9 @@ final class ScanArchive {
                         imageWidth = width;
                         imageHeight = height;
                     }
-                    keepForAnalysis(new FrameSource(index, timestamp, width, height, image,
+                    boolean kept = keepForAnalysis(new FrameSource(index, timestamp, width, height, image,
                             focal, principal, rotation, position, up));
+                    if (!kept) writeGray(index, width, height, image);
                 } catch (IOException | RuntimeException e) {
                     failed = e;
                 } finally {
@@ -285,18 +283,34 @@ final class ScanArchive {
     private record FrameSource(int index, long timestampNs, int width, int height, byte[] nv21,
             float[] focal, float[] principal, double[] rotation, double[] translation, double[] up) {}
 
-    private void keepForAnalysis(FrameSource s) {
-        if (!keepFrames) return;
+    /** False when the frame is not kept: its gray.png is then written right away (writeGray). */
+    private boolean keepForAnalysis(FrameSource s) {
+        if (!keepFrames) return false;
         try {
             byte[] gray = Arrays.copyOf(s.nv21, s.width * s.height);
             analysisFrames.add(new ScanFrame(s.index, s.timestampNs, s.width, s.height, gray,
                     s.focal[0], s.focal[1], s.principal[0], s.principal[1], s.rotation, s.translation, s.up));
+            return true;
         } catch (OutOfMemoryError e) {
             keepFrames = false;
             Log.w(TAG, "Out of memory, analysis uses " + analysisFrames.size() + " frames");
         } catch (RuntimeException e) {
             Log.w(TAG, "Frame " + s.index + " skipped for analysis", e);
         }
+        return false;
+    }
+
+    /**
+     * Writer thread, during the capture: gray.png of a frame the analysis does not keep. Every frame needs its
+     * pixels in the ZIP (there is no colour JPEG since 0.2-b12); the kept ones are written by GrayWriter.
+     */
+    private void writeGray(int index, int width, int height, byte[] nv21) throws IOException {
+        long start = System.nanoTime();
+        encoded.reset();
+        png.write(nv21, 0, width, width, height, encoded);
+        writeStored("frames/" + index + "/gray.png", encoded);
+        if (grayFrames < pngMs.length) pngMs[grayFrames] = (System.nanoTime() - start) / 1e6f;
+        grayFrames++;
     }
 
     /** Clockwise quarter turns that bring the camera image into the orientation of the live preview. */
@@ -318,14 +332,8 @@ final class ScanArchive {
 
     private void writeFrame(int index, int width, int height, byte[] image, JSONObject metadata)
             throws IOException {
-        String base = "frames/" + index + "/";
-        encoded.reset();
-        YuvImage color = new YuvImage(image, ImageFormat.NV21, width, height, null);
-        if (!color.compressToJpeg(new Rect(0, 0, width, height), 96, encoded)) {
-            throw new IOException("JPEG encoding failed");
-        }
-        writeStored(base + "color.jpg", encoded);
-        writeEntry(base + "frame.json", metadata.toString().getBytes(StandardCharsets.UTF_8));
+        // Only the metadata here: the pixels go into gray.png (lossless Y plane), the colour JPEG was never read.
+        writeEntry("frames/" + index + "/frame.json", metadata.toString().getBytes(StandardCharsets.UTF_8));
         frames++;
     }
 
@@ -437,9 +445,10 @@ final class ScanArchive {
                             .put("image_width", imageWidth == 0 ? JSONObject.NULL : imageWidth)
                             .put("image_height", imageHeight == 0 ? JSONObject.NULL : imageHeight)
                             .put("frames", frames).put("depth_frames", 0).put("complete", complete)
-                            .put("frame_files", new JSONArray().put("color.jpg").put("gray.png").put("frame.json"))
+                            .put("frame_files", new JSONArray().put("gray.png").put("frame.json"))
                             .put("gray_frames", grayFrames);
-                    if (lock != null) scan.put("lock", lock);                    if (frameTimes != null) {
+                    if (lock != null) scan.put("lock", lock);
+                    if (frameTimes != null) {
                         double[] writer = FrameTimes.p50p95(writerMs, frames);
                         double[] gray = FrameTimes.p50p95(pngMs, grayFrames);
                         scan.put("debug_frame_times_ms", frameTimes

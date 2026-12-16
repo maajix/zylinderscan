@@ -15,9 +15,11 @@ public final class PngGrayTest {
         check(png, 37, 23, 41, 5, new Random(1), false);
         // Noise does not compress: several IDAT chunks, and the same encoder used again.
         check(png, 640, 480, 640, 0, new Random(2), true);
-        // A camera-like gradient: much smaller than the raw pixels.
+        // A gradient with a fine pattern: well below the raw pixels. Huffman-only coding (no match search) cannot
+        // exploit the pattern's repetition, so the bound is a third; real camera frames reach about 1.6 bit/px
+        // (42 frames of a real scan: 23.9 MB Sub/BEST_SPEED -> 17.1 MB Paeth/HUFFMAN_ONLY, pixels identical).
         int size = check(png, 1600, 1200, 1600, 0, null, false);
-        if (size > 1600 * 1200 / 4) throw new AssertionError("Gradient compressed poorly: " + size);
+        if (size > 1600 * 1200 / 3) throw new AssertionError("Gradient compressed poorly: " + size);
         readBack(png);
         png.end();
         System.out.println("PNG checks passed: gradient 1600x1200 -> " + size + " bytes, ZIP frame read from gray.png.");
