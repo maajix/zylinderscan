@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.media.Image;
 import android.net.Uri;
 import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
@@ -21,6 +22,7 @@ import com.google.ar.core.Camera;
 import com.google.ar.core.CameraConfig;
 import com.google.ar.core.CameraConfigFilter;
 import com.google.ar.core.Config;
+import com.google.ar.core.Coordinates2d;
 import com.google.ar.core.DepthPoint;
 import com.google.ar.core.Frame;
 import com.google.ar.core.HitResult;
@@ -31,7 +33,10 @@ import com.google.ar.core.Pose;
 import com.google.ar.core.Session;
 import com.google.ar.core.Trackable;
 import com.google.ar.core.TrackingState;
+import com.google.ar.core.exceptions.NotYetAvailableException;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -338,8 +343,16 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         private Anchor lock;
         private Session lockSession;
         private String lockMethod;
+        private long lockWaitMs;
+        private int lockTries;
+        private int lockDepthImages;
         private boolean lockDistanceKnown;
         private float[] pendingTap;
+        // Tapped, no measured point on the tap ray yet (see startLockSearch).
+        private ScanGuide.LockSearch search;
+        private boolean searchShown;
+        private float[] tapPixel;
+        private int depthImages;
         private final ScanGuide guide = new ScanGuide();
         private ScanScreen.Guide shownGuide = ScanScreen.Guide.TAP;
         private Measure lastMeasure;
@@ -417,7 +430,9 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             if (pendingTap != null) {
                 float[] tap = pendingTap;
                 pendingTap = null;
-                if (ready && archive == null && !pending) placeLock(frame, camera, tap[0], tap[1]);
+                if (ready && archive == null && !pending) startLockSearch(frame, camera, tap[0], tap[1]);
+            } else if (search != null && ready) {
+                searchLock(frame, camera);
             }
             Measure measure = ready && lock != null && lock.getTrackingState() == TrackingState.TRACKING
                     ? measure(camera) : null;
@@ -504,61 +519,170 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             ScanGuide.Hint hint = guide.update(new ScanGuide.Input(true, m.inFront, m.ndcX, m.ndcY, m.height,
                     m.distance, lockDistanceKnown, m.pitchDeg, recording, tooFast, needMore), now);
             shownGuide = new ScanScreen.Guide(hint, (int) Math.round(m.distance * 100),
-                    ScanGuide.side(m.inFront, m.ndcX, m.ndcY));
+                    ScanGuide.side(m.inFront, m.ndcX, m.ndcY), guide.heightCm());
             return shownGuide;
         }
 
         /**
-         * The tapped lock: a depth hit (only while aiming), else a feature point or plane hit, else the
-         * median point cloud depth near the tap ray, else an assumed 30 cm along the ray (no distance hint).
+         * The tapped lock, first try in the tap frame. The tap ray stays fixed in the world; without a
+         * measured point on it the search goes on each frame (searchLock) for up to LOCK_WAIT_MS.
          */
-        private void placeLock(Frame frame, Camera camera, float x, float y) {
+        private void startLockSearch(Frame frame, Camera camera, float x, float y) {
             camera.getViewMatrix(viewMatrix, 0);
             camera.getProjectionMatrix(projectionMatrix, 0, 0.05f, 10f);
             double[] inverse = ScanGuide.invert(ScanGuide.multiply(ScanGuide.toDouble(projectionMatrix),
                     ScanGuide.toDouble(viewMatrix)));
             if (inverse == null) return;
             double[] ray = ScanGuide.ray(inverse, 2 * x - 1, 1 - 2 * y);
-            double[] direction = {ray[3], ray[4], ray[5]};
             double[] origin = ScanGuide.toDouble(camera.getPose().getTranslation());
-            double[] point = null;
+            search = new ScanGuide.LockSearch(new double[]{origin[0], origin[1], origin[2], ray[3], ray[4], ray[5]},
+                    SystemClock.elapsedRealtime());
+            searchShown = false;
+            depthImages = 0;
+            tapPixel = new float[]{x * width, y * height};
+            searchLock(frame, camera);
+        }
+
+        /**
+         * One try on the tap ray, in this order: depth hit, depth image, plane, feature point, point cloud.
+         * Sets the lock when one gives a point on the ray, or the assumed one after LOCK_WAIT_MS.
+         */
+        private void searchLock(Frame frame, Camera camera) {
+            ScanGuide.LockSearch current = search;
+            double[] ray = current.ray;
+            double distance = Double.NaN;
             String method = null;
-            List<HitResult> hits = frame.hitTest(x * width, y * height);
-            for (int pass = 0; pass < 2 && point == null; pass++) {
-                for (HitResult hit : hits) {
-                    Trackable trackable = hit.getTrackable();
-                    boolean usable = pass == 0 ? trackable instanceof DepthPoint
-                            : trackable instanceof Point
-                                    || trackable instanceof Plane plane && plane.isPoseInPolygon(hit.getHitPose());
-                    if (!usable || hit.getDistance() < ScanGuide.MIN_ANCHOR_M || hit.getDistance() > ScanGuide.MAX_ANCHOR_M) {
-                        continue;
-                    }
-                    point = ScanGuide.toDouble(hit.getHitPose().getTranslation());
-                    method = pass == 0 ? "depth" : trackable instanceof Plane ? "plane" : "feature_point";
-                    break;
-                }
+            // In the tap frame the screen hit test (with depth hits) looks along the tap ray itself.
+            boolean tapFrame = tapPixel != null;
+            float tapX = tapFrame ? tapPixel[0] : 0, tapY = tapFrame ? tapPixel[1] : 0;
+            tapPixel = null;
+            List<HitResult> hits = List.of();
+            try {
+                hits = tapFrame ? frame.hitTest(tapX, tapY)
+                        : frame.hitTest(new float[]{(float) ray[0], (float) ray[1], (float) ray[2]}, 0,
+                                new float[]{(float) ray[3], (float) ray[4], (float) ray[5]}, 0);
+            } catch (RuntimeException e) {
+                // Without hits the depth image and the point cloud still get their try.
+                Log.w(TAG, "Lock hit test failed", e);
             }
-            if (point == null) {
-                try (PointCloud cloud = frame.acquirePointCloud()) {
-                    FloatBuffer buffer = cloud.getPoints();
-                    int count = buffer.remaining() / 4;
-                    float[] points = new float[count * 4];
-                    buffer.get(points);
-                    double depth = ScanGuide.cloudDepth(points, count, origin, direction);
-                    if (!Double.isNaN(depth)) {
-                        point = ScanGuide.along(new double[]{origin[0], origin[1], origin[2],
-                                direction[0], direction[1], direction[2]}, depth);
+            try {
+                distance = hitAlong(hits, 0, ray, tapFrame);
+                method = "depth";
+                if (Double.isNaN(distance)) {
+                    distance = depthAlong(frame, camera, ray);
+                    method = "depth_image";
+                }
+                if (Double.isNaN(distance)) {
+                    distance = hitAlong(hits, 1, ray, tapFrame);
+                    method = "plane";
+                }
+                if (Double.isNaN(distance)) {
+                    distance = hitAlong(hits, 2, ray, tapFrame);
+                    method = "feature_point";
+                }
+                if (Double.isNaN(distance)) {
+                    try (PointCloud cloud = frame.acquirePointCloud()) {
+                        FloatBuffer buffer = cloud.getPoints();
+                        int count = buffer.remaining() / 4;
+                        float[] points = new float[count * 4];
+                        buffer.get(points);
+                        distance = ScanGuide.cloudDepth(points, count, new double[]{ray[0], ray[1], ray[2]},
+                                new double[]{ray[3], ray[4], ray[5]});
                         method = "point_cloud";
                     }
-                } catch (RuntimeException e) {
-                    Log.w(TAG, "Point cloud not available", e);
                 }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Lock try failed", e);
+                distance = Double.NaN;
             }
-            if (point == null) {
-                point = ScanGuide.along(new double[]{origin[0], origin[1], origin[2],
-                        direction[0], direction[1], direction[2]}, ScanGuide.ASSUMED_DISTANCE_M);
-                method = "assumed";
+            ScanGuide.LockSearch.Lock found = current.next(distance, method, SystemClock.elapsedRealtime());
+            if (found != null) {
+                setLock(found);
+            } else if (!searchShown) {
+                searchShown = true;
+                // A new tap replaces the old lock; until the new one is measured there is none.
+                if (lock != null) clearLock();
+                runOnUiThread(() -> screen.setSearching(true));
             }
+        }
+
+        /**
+         * Distance along the tap ray of the first hit of one kind (0 depth, 1 plane, 2 feature point) in range;
+         * outside the tap frame only hits on the ray count. NaN without one.
+         */
+        private double hitAlong(List<HitResult> hits, int kind, double[] ray, boolean tapFrame) {
+            for (HitResult hit : hits) {
+                Trackable trackable = hit.getTrackable();
+                boolean usable = switch (kind) {
+                    case 0 -> trackable instanceof DepthPoint;
+                    case 1 -> trackable instanceof Plane plane && plane.isPoseInPolygon(hit.getHitPose());
+                    default -> trackable instanceof Point;
+                };
+                if (!usable) continue;
+                double d = tapFrame ? hit.getDistance()
+                        : ScanGuide.alongRay(ray, ScanGuide.toDouble(hit.getHitPose().getTranslation()));
+                if (d >= ScanGuide.MIN_ANCHOR_M && d <= ScanGuide.MAX_ANCHOR_M) return d;
+            }
+            return Double.NaN;
+        }
+
+        /**
+         * The first surface on the tap ray in this frame's depth image (16 bit, mm along the optical axis,
+         * 0 = none): samples every DEPTH_STEP_M, each compared with the depth at its pixel. NaN without depth.
+         */
+        private double depthAlong(Frame frame, Camera camera, double[] ray) {
+            if (!depthSupported || !aimFeaturesOn) return Double.NaN;
+            Image depth;
+            try {
+                depth = frame.acquireDepthImage16Bits();
+            } catch (NotYetAvailableException | RuntimeException e) {
+                // Normal for the first frames after depth was switched on.
+                return Double.NaN;
+            }
+            try (Image image = depth) {
+                depthImages++;
+                camera.getViewMatrix(viewMatrix, 0);
+                camera.getProjectionMatrix(projectionMatrix, 0, 0.05f, 10f);
+                double[] view = ScanGuide.toDouble(viewMatrix);
+                double[] vp = ScanGuide.multiply(ScanGuide.toDouble(projectionMatrix), view);
+                int n = (int) ((ScanGuide.MAX_ANCHOR_M - ScanGuide.MIN_ANCHOR_M) / ScanGuide.DEPTH_STEP_M) + 1;
+                double[] t = new double[n], gap = new double[n], sampleDepth = new double[n];
+                float[] ndc = new float[2 * n];
+                for (int i = 0; i < n; i++) {
+                    t[i] = ScanGuide.MIN_ANCHOR_M + i * ScanGuide.DEPTH_STEP_M;
+                    double[] p = ScanGuide.along(ray, t[i]);
+                    double[] c = ScanGuide.project(vp, p);
+                    // View space looks along -z: the depth along the optical axis is -z.
+                    sampleDepth[i] = c[2] > 0 ? -(view[2] * p[0] + view[6] * p[1] + view[10] * p[2] + view[14]) : -1;
+                    ndc[2 * i] = (float) c[0];
+                    ndc[2 * i + 1] = (float) c[1];
+                }
+                float[] uv = new float[2 * n];
+                frame.transformCoordinates2d(Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, ndc,
+                        Coordinates2d.TEXTURE_NORMALIZED, uv);
+                int w = image.getWidth(), h = image.getHeight();
+                Image.Plane plane = image.getPlanes()[0];
+                ByteBuffer buffer = plane.getBuffer().order(ByteOrder.LITTLE_ENDIAN);
+                int rowStride = plane.getRowStride(), pixelStride = plane.getPixelStride();
+                for (int i = 0; i < n; i++) {
+                    gap[i] = Double.NaN;
+                    float u = uv[2 * i], v = uv[2 * i + 1];
+                    if (sampleDepth[i] <= 0 || !(u >= 0 && u < 1 && v >= 0 && v < 1)) continue;
+                    int mm = buffer.getShort((int) (v * h) * rowStride + (int) (u * w) * pixelStride) & 0xFFFF;
+                    if (mm > 0) gap[i] = mm / 1000.0 - sampleDepth[i];
+                }
+                return ScanGuide.surfaceAlong(t, gap, n);
+            } catch (RuntimeException e) {
+                // A broken depth read must not cost the plane, feature point and cloud tries of this frame.
+                Log.w(TAG, "Depth image not read", e);
+                return Double.NaN;
+            }
+        }
+
+        private void setLock(ScanGuide.LockSearch.Lock found) {
+            search = null;
+            searchShown = false;
+            double[] point = found.point();
             try {
                 Anchor next = activeSession.createAnchor(Pose.makeTranslation((float) point[0], (float) point[1],
                         (float) point[2]));
@@ -567,17 +691,31 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 lockSession = activeSession;
             } catch (RuntimeException e) {
                 Log.e(TAG, "Lock anchor failed", e);
+                runOnUiThread(() -> screen.setSearching(false));
                 return;
             }
-            lockMethod = method;
-            lockDistanceKnown = !"assumed".equals(method);
+            lockMethod = found.method();
+            lockWaitMs = found.waitMs();
+            lockTries = found.tries();
+            lockDepthImages = depthImages;
+            lockDistanceKnown = found.measured();
             lastMeasure = null;
             guide.reset();
             shownGuide = ScanScreen.Guide.TAP;
             // Depth is only for placing the lock: off as soon as it is set.
             if (aimFeaturesOn) configureAimFeatures(false);
-            Log.i(TAG, "Lock set by " + method + " at " + Math.round(ScanGuide.distance(origin, point) * 100) + " cm");
+            Log.i(TAG, "Lock set by " + found.method() + " after " + found.waitMs() + " ms, " + found.tries()
+                    + " tries, " + depthImages + " depth images");
             runOnUiThread(() -> lockChanged(true));
+        }
+
+        /** Ends a search without a lock (pause, other screen, recording). */
+        private void cancelSearch() {
+            if (search == null) return;
+            search = null;
+            tapPixel = null;
+            if (searchShown) runOnUiThread(() -> screen.setSearching(false));
+            searchShown = false;
         }
 
         private void clearLock() {
@@ -592,14 +730,17 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
 
         /**
          * Depth and vertical planes only while the camera screen waits for the lock tap, for at most
-         * AIM_FEATURES_MS per visit (heat); off on the result, during the analysis and the recording.
+         * AIM_FEATURES_MS per visit (heat), and always while a tap searches its lock; off on the result,
+         * during the analysis and the recording. Leaving the camera screen ends a search.
          */
         private void updateAimFeatures() {
-            boolean aiming = screen.aiming() && lock == null && archive == null && !pending;
+            boolean camera = screen.showsCamera() && archive == null && !pending;
+            if (!camera) cancelSearch();
+            boolean aiming = camera && lock == null && (search != null || screen.aiming());
             long now = SystemClock.elapsedRealtime();
             if (!aiming) aimSince = 0;
             else if (aimSince == 0) aimSince = now;
-            boolean want = aiming && now - aimSince < AIM_FEATURES_MS;
+            boolean want = aiming && (search != null || now - aimSince < AIM_FEATURES_MS);
             if (want != aimFeaturesOn) configureAimFeatures(want);
         }
 
@@ -621,7 +762,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             cameraFailed = false;
             lastTracking = null;
             aimSince = 0;
-            // A lock from another session is dead.
+            // A lock or a tap ray from another session is dead.
+            cancelSearch();
             if (lock != null && lockSession != current) {
                 lock = null;
                 clearLock();
@@ -634,6 +776,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
 
         private void pause() {
             finish(false, R.string.result_stopped);
+            cancelSearch();
             if (aimFeaturesOn) configureAimFeatures(false);
             activeSession = null;
         }
@@ -650,7 +793,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 anchor = activeSession.createAnchor(camera.getPose());
                 archive = new ScanArchive(history, screwDiameterMm);
                 float[] lockInAnchor = anchor.getPose().inverse().transformPoint(lock.getPose().getTranslation());
-                archive.setLock(lockInAnchor, lockMethod);
+                archive.setLock(lockInAnchor, lockMethod, lockWaitMs, lockTries, lockDepthImages);
                 frameTimes = measureFrames ? new FrameTimes() : null;
                 sweep = new SweepTracker();
                 startedAt = SystemClock.elapsedRealtime();

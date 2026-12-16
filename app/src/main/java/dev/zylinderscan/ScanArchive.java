@@ -100,9 +100,14 @@ final class ScanArchive {
 
     /** Debug builds: frame time percentiles of the recording, stored in scan.json. */
     /** The tapped lock in the anchor frame (metres) and how it was found; stored in scan.json. */
-    void setLock(float[] pointInAnchor, String method) {
+    /**
+     * The tapped lock: method of the measured point (or "assumed"), how long the search waited, its tries
+     * (frames) and how many depth images it got.
+     */
+    void setLock(float[] pointInAnchor, String method, long waitMs, int tries, int depthImages) {
         try {
-            lock = new JSONObject().put("point_in_anchor_m", new JSONArray(pointInAnchor)).put("method", method);
+            lock = new JSONObject().put("point_in_anchor_m", new JSONArray(pointInAnchor)).put("method", method)
+                    .put("wait_ms", waitMs).put("tries", tries).put("depth_images", depthImages);
         } catch (JSONException e) {
             Log.w(TAG, "Lock not stored", e);
         }

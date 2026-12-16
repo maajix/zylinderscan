@@ -24,7 +24,7 @@ public final class AimView extends View {
 
     /**
      * ndcX/ndcY: the lock on screen (-1..1, y up); inFront false: behind the camera. ringScale: target
-     * distance / distance (1 = right distance, NaN = unknown).
+     * distance / distance (1 = right distance, NaN = unknown: estimated lock, dashed ring).
      */
     record State(boolean anchored, boolean inFront, float ndcX, float ndcY, float ringScale, ScanGuide.Hint hint) {
         static final State TAP = new State(false, false, 0, 0, Float.NaN, ScanGuide.Hint.TAP);
@@ -140,9 +140,17 @@ public final class AimView extends View {
                 dashed.setStrokeWidth(dp(2));
                 canvas.drawCircle(x, y, dp(34), dashed);
             }
+            if (Float.isNaN(s.ringScale())) {
+                // Distance only estimated (no measured point on the lock): the ring is dashed.
+                dashed.setColor(ok ? green : white);
+                dashed.setStrokeWidth(dp(2.5f));
+                canvas.drawCircle(x, y, ring, dashed);
+            } else {
+                stroke.setColor(ok ? green : white);
+                stroke.setStrokeWidth(dp(2.5f));
+                canvas.drawCircle(x, y, ring, stroke);
+            }
             stroke.setColor(ok ? green : white);
-            stroke.setStrokeWidth(dp(2.5f));
-            canvas.drawCircle(x, y, ring, stroke);
             stroke.setStrokeWidth(dp(2));
             float a = ring + dp(6), b = ring + dp(13);
             canvas.drawLine(x, y - a, x, y - b, stroke);

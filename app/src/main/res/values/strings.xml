@@ -16,8 +16,12 @@
     <string name="pill_analysing">Analyse</string>
     <string name="hint_tap">Tippe auf das Schloss</string>
     <string name="hint_tap_detail">aus ca. %1$d cm</string>
+    <string name="hint_search">Handy leicht bewegen</string>
+    <string name="hint_search_detail">Schloss wird vermessen</string>
     <string name="hint_lower">Etwas tiefer</string>
     <string name="hint_higher">Etwas höher</string>
+    <string name="hint_lower_cm">Noch %1$d cm tiefer</string>
+    <string name="hint_higher_cm">Noch %1$d cm höher</string>
     <string name="hint_closer">Näher ran</string>
     <string name="hint_farther">Etwas weiter weg</string>
     <string name="hint_distance">%1$d cm → %2$d cm</string>

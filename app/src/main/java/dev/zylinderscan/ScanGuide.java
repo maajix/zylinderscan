@@ -6,10 +6,22 @@ package dev.zylinderscan;
  * Matrices are OpenGL style: 4x4, column-major, as ARCore's view and projection matrices.
  */
 final class ScanGuide {
-    /** Camera height above or below the lock along gravity before a hint (m). */
+    /** Camera height above or below the lock along gravity before a hint, at least (m). */
     static final double HEIGHT_TOLERANCE_M = 0.04;
-    /** Camera tilt up or down that counts as too high or too low (degrees). */
+    /**
+     * Camera elevation above or below the lock that still measures well (synthetic sweep: fine up to about
+     * 29 degrees, fails at 35): the height tolerance is max(HEIGHT_TOLERANCE_M, distance * tan of this).
+     */
+    static final double MAX_ELEVATION_DEG = 15;
+    /** Camera tilt up or down that counts as too high or too low (degrees), if PITCH_RULE_ENABLED. */
     static final double MAX_PITCH_DEG = 20;
+    /**
+     * Whether a steep tilt alone gives "tiefer"/"höher" (without a height amount). Off: with the lock centred
+     * the tilt equals the elevation, which the height tolerance already covers.
+     */
+    static final boolean PITCH_RULE_ENABLED = false;
+    /** Height hints name the way to go, rounded to this step (cm). */
+    static final int HEIGHT_STEP_CM = 5;
     static final double MIN_DISTANCE_M = 0.25;
     static final double MAX_DISTANCE_M = 0.35;
     static final double TARGET_DISTANCE_M = 0.30;
@@ -19,6 +31,12 @@ final class ScanGuide {
     static final long MIN_HINT_MS = 600;
     /** Fallback anchor without any measured depth: this far along the tap ray. */
     static final double ASSUMED_DISTANCE_M = 0.30;
+    /** Without a measured hit the tap ray is tried again each frame this long before the fallback (ms). */
+    static final long LOCK_WAIT_MS = 4000;
+    /** Depth samples along the tap ray: a sample this far (plus the step) behind the surface is occluded (m). */
+    static final double DEPTH_CROSSING_M = 0.03;
+    /** Step between the depth samples along the tap ray (m). */
+    static final double DEPTH_STEP_M = 0.01;
     /** Point cloud points within this angle around the tap ray count for its depth. */
     static final double CLOUD_RAY_DEG = 2;
     static final int CLOUD_MIN_POINTS = 3;
@@ -26,7 +44,8 @@ final class ScanGuide {
     static final double MIN_ANCHOR_M = 0.08;
     static final double MAX_ANCHOR_M = 1.5;
 
-    enum Hint { TAP, CENTER, LOWER, HIGHER, CLOSER, FARTHER, TOO_FAST, MORE_FRAMES, OK }
+    /** SEARCH: tapped, waiting for a measured point on the tap ray (pill only, not from evaluate). */
+    enum Hint { TAP, SEARCH, CENTER, LOWER, HIGHER, CLOSER, FARTHER, TOO_FAST, MORE_FRAMES, OK }
 
     /** Where the lock is, seen from the middle of the picture: the way to turn the phone. */
     enum Side { LEFT, RIGHT, UP, DOWN }
@@ -52,6 +71,7 @@ final class ScanGuide {
 
     private Hint shown;
     private long shownSince;
+    private int shownCm;
 
     /** The hint for this moment, without hysteresis. Exactly one, in this order. */
     static Hint evaluate(Input in) {
@@ -59,11 +79,13 @@ final class ScanGuide {
         if (!in.inFront() || Math.abs(in.ndcX()) > CENTER_FRACTION || Math.abs(in.ndcY()) > CENTER_FRACTION) {
             return Hint.CENTER;
         }
-        if (in.heightM() > HEIGHT_TOLERANCE_M) return Hint.LOWER;
-        if (in.heightM() < -HEIGHT_TOLERANCE_M) return Hint.HIGHER;
+        // An assumed lock has no reliable height (nor distance): only centring.
+        double tolerance = heightTolerance(in);
+        if (in.distanceKnown() && in.heightM() > tolerance) return Hint.LOWER;
+        if (in.distanceKnown() && in.heightM() < -tolerance) return Hint.HIGHER;
         // Looking down at the lock means the camera is above it (and the other way round).
-        if (in.pitchDeg() < -MAX_PITCH_DEG) return Hint.LOWER;
-        if (in.pitchDeg() > MAX_PITCH_DEG) return Hint.HIGHER;
+        if (PITCH_RULE_ENABLED && in.pitchDeg() < -MAX_PITCH_DEG) return Hint.LOWER;
+        if (PITCH_RULE_ENABLED && in.pitchDeg() > MAX_PITCH_DEG) return Hint.HIGHER;
         if (in.distanceKnown()) {
             if (in.distanceM() > MAX_DISTANCE_M) return Hint.CLOSER;
             if (in.distanceM() < MIN_DISTANCE_M) return Hint.FARTHER;
@@ -84,13 +106,112 @@ final class ScanGuide {
             if (next != shown) {
                 shown = next;
                 shownSince = nowMs;
+                shownCm = 0;
             }
+        }
+        if (shown == Hint.LOWER || shown == Hint.HIGHER) {
+            // The way to go in the shown direction. Within the tolerance it is the tilt rule (no amount),
+            // unless the hint is only held for MIN_HINT_MS: then the shown amount stays.
+            double toGo = shown == Hint.LOWER ? in.heightM() : -in.heightM();
+            if (toGo > heightTolerance(in)) shownCm = stepCm(toGo * 100, shownCm);
+            else if (next == shown) shownCm = 0;
         }
         return shown;
     }
 
+    /** Height the camera may be off the lock: max(HEIGHT_TOLERANCE_M, distance * tan(MAX_ELEVATION_DEG)). */
+    static double heightTolerance(Input in) {
+        double d = in.distanceM();
+        if (Double.isNaN(d)) return HEIGHT_TOLERANCE_M;
+        return Math.max(HEIGHT_TOLERANCE_M, d * Math.tan(Math.toRadians(MAX_ELEVATION_DEG)));
+    }
+
+    /** For LOWER and HIGHER: the height to go (to the lock's height) in cm (a multiple of HEIGHT_STEP_CM), 0 for the tilt rule. */
+    int heightCm() {
+        return shown == Hint.LOWER || shown == Hint.HIGHER ? shownCm : 0;
+    }
+
     void reset() {
         shown = null;
+        shownCm = 0;
+    }
+
+    /**
+     * cm rounded to HEIGHT_STEP_CM, at least one step. Hysteresis: the shown value stays until cm is more
+     * than half a step plus 1 cm away from it, so "10" and "15" do not alternate at 12.5 cm.
+     */
+    static int stepCm(double cm, int previous) {
+        if (previous > 0 && Math.abs(cm - previous) <= HEIGHT_STEP_CM * 0.5 + 1) return previous;
+        return Math.max(HEIGHT_STEP_CM, (int) Math.round(cm / HEIGHT_STEP_CM) * HEIGHT_STEP_CM);
+    }
+
+    /**
+     * Waiting for a measured lock point on the tap ray (fixed in world coordinates): one try per frame,
+     * after LOCK_WAIT_MS the assumed point ASSUMED_DISTANCE_M along the ray.
+     */
+    static final class LockSearch {
+        final double[] ray;
+        final long startMs;
+        private int tries;
+
+        /** ray: {origin, unit direction} from ray(), origin at the camera. */
+        LockSearch(double[] ray, long startMs) {
+            this.ray = ray.clone();
+            this.startMs = startMs;
+        }
+
+        /** The lock point, how it was found, the wait and the number of tries; measured false for the fallback. */
+        record Lock(double[] point, String method, long waitMs, int tries, boolean measured) {}
+
+        /**
+         * One try: distance along the ray a measurement found (NaN: none). A distance outside
+         * MIN_ANCHOR_M..MAX_ANCHOR_M does not count. Null: keep waiting.
+         */
+        Lock next(double distance, String method, long nowMs) {
+            tries++;
+            long waited = Math.max(0, nowMs - startMs);
+            if (!Double.isNaN(distance) && distance >= MIN_ANCHOR_M && distance <= MAX_ANCHOR_M) {
+                return new Lock(along(ray, distance), method, waited, tries, true);
+            }
+            if (waited >= LOCK_WAIT_MS) return new Lock(along(ray, ASSUMED_DISTANCE_M), "assumed", waited, tries, false);
+            return null;
+        }
+
+        int tries() {
+            return tries;
+        }
+    }
+
+    /**
+     * Distance along the ray of a hit point that lies on it: at most CLOUD_RAY_DEG (and 1 cm) off the ray;
+     * NaN otherwise.
+     */
+    static double alongRay(double[] ray, double[] point) {
+        double[] d = {point[0] - ray[0], point[1] - ray[1], point[2] - ray[2]};
+        double t = d[0] * ray[3] + d[1] * ray[4] + d[2] * ray[5];
+        if (t <= 0) return Double.NaN;
+        double off = Math.sqrt(Math.max(0, dot(d, d) - t * t));
+        return off <= Math.max(0.01, t * Math.tan(Math.toRadians(CLOUD_RAY_DEG))) ? t : Double.NaN;
+    }
+
+    /**
+     * The first surface along the ray from depth samples: t[i] distance along the ray, gap[i] measured depth
+     * minus the sample's own depth (NaN: no depth there), both along the optical axis. The surface is where
+     * gap turns from positive to at most 0, unless the sample lies more than DEPTH_CROSSING_M plus one
+     * DEPTH_STEP_M behind it (an occluder in front, not the surface; also after a gap without depth).
+     * Linear interpolation between the two samples; NaN without such a crossing.
+     */
+    static double surfaceAlong(double[] t, double[] gap, int n) {
+        double prevT = Double.NaN, prevGap = Double.NaN;
+        for (int i = 0; i < n; i++) {
+            if (Double.isNaN(gap[i])) continue;
+            if (gap[i] <= 0 && !Double.isNaN(prevGap) && prevGap > 0 && gap[i] >= -(DEPTH_CROSSING_M + DEPTH_STEP_M)) {
+                return prevT + (t[i] - prevT) * prevGap / (prevGap - gap[i]);
+            }
+            prevT = t[i];
+            prevGap = gap[i];
+        }
+        return Double.NaN;
     }
 
     /** Pitch of a viewing direction against the plane normal to up (degrees, positive = up). */

@@ -3,11 +3,17 @@ package dev.zylinderscan;
 import dev.zylinderscan.ScanGuide.Hint;
 import dev.zylinderscan.ScanGuide.Input;
 
-/** Plain-Java checks of the scan guide: hint order, 0.6 s hold, fallback anchor, and the camera geometry. */
+/**
+ * Plain-Java checks of the scan guide: hint order, 0.6 s hold, height in cm, the lock search with its
+ * timeout, the depth crossing along the tap ray, and the camera geometry.
+ */
 public final class ScanGuideTest {
     public static void main(String[] args) {
         hints();
         hold();
+        heightSteps();
+        lockSearch();
+        depthCrossing();
         sides();
         geometry();
         System.out.println("Scan guide checks passed.");
@@ -36,15 +42,24 @@ public final class ScanGuideTest {
         expect(Hint.CENTER, ScanGuide.evaluate(with(g, null, null, null, null, null, null, null, null, null, false)), "behind");
         // The lock leaving the frame wins over everything else.
         expect(Hint.CENTER, ScanGuide.evaluate(with(g, 0.8, null, 0.10, 0.6, null, -30.0, null, true, null, null)), "order");
-        expect(Hint.LOWER, ScanGuide.evaluate(with(g, null, null, 0.041, null, null, null, null, null, null, null)), "high");
-        expect(Hint.HIGHER, ScanGuide.evaluate(with(g, null, null, -0.05, null, null, null, null, null, null, null)), "low");
-        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, 0.04, null, null, null, null, null, null, null)), "4 cm ok");
+        // At 30 cm the tolerance is 30 cm * tan(15 deg) = 8.0 cm.
+        expect(Hint.LOWER, ScanGuide.evaluate(with(g, null, null, 0.09, null, null, null, null, null, null, null)), "high");
+        expect(Hint.HIGHER, ScanGuide.evaluate(with(g, null, null, -0.12, null, null, null, null, null, null, null)), "low");
+        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, 0.07, null, null, null, null, null, null, null)), "7 cm ok");
+        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, -0.07, null, null, null, null, null, null, null)), "-7 cm ok");
+        // Close up the tolerance does not drop under HEIGHT_TOLERANCE_M.
+        expect(Hint.LOWER, ScanGuide.evaluate(with(g, null, null, 0.045, 0.10, null, null, null, null, null, null)), "4 cm floor");
+        // Assumed lock: no height hint (its height is a guess), centring still applies.
+        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, 0.20, Double.NaN, false, null, null, null, null, null)), "fallback high");
+        expect(Hint.CENTER, ScanGuide.evaluate(with(g, 0.8, null, 0.20, Double.NaN, false, null, null, null, null, null)), "fallback centre");
         // The user's scan: camera looking down about 24 degrees, height itself just inside the tolerance.
-        expect(Hint.LOWER, ScanGuide.evaluate(with(g, null, null, 0.03, null, null, -24.0, null, null, null, null)), "pitch down");
-        expect(Hint.HIGHER, ScanGuide.evaluate(with(g, null, null, null, null, null, 21.0, null, null, null, null)), "pitch up");
+        Hint tilt = ScanGuide.PITCH_RULE_ENABLED ? Hint.LOWER : Hint.OK;
+        expect(tilt, ScanGuide.evaluate(with(g, null, null, 0.03, null, null, -24.0, null, null, null, null)), "pitch down");
+        expect(ScanGuide.PITCH_RULE_ENABLED ? Hint.HIGHER : Hint.OK,
+                ScanGuide.evaluate(with(g, null, null, null, null, null, 21.0, null, null, null, null)), "pitch up");
         expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, null, null, null, -19.9, null, null, null, null)), "pitch ok");
         // Height before distance.
-        expect(Hint.LOWER, ScanGuide.evaluate(with(g, null, null, 0.06, 0.45, null, null, null, null, null, null)), "h first");
+        expect(Hint.LOWER, ScanGuide.evaluate(with(g, null, null, 0.15, 0.45, null, null, null, null, null, null)), "h first");
         expect(Hint.CLOSER, ScanGuide.evaluate(with(g, null, null, null, 0.42, null, null, null, null, null, null)), "far");
         expect(Hint.FARTHER, ScanGuide.evaluate(with(g, null, null, null, 0.20, null, null, null, null, null, null)), "near");
         expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, null, 0.35, null, null, null, null, null, null)), "35 cm");
@@ -58,6 +73,125 @@ public final class ScanGuideTest {
         expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, null, null, null, null, false, true, true, null)), "aiming");
     }
 
+    /** "Noch 15 cm tiefer": the height to go in 5 cm steps, with a band so the number does not flicker. */
+    private static void heightSteps() {
+        if (ScanGuide.stepCm(4.1, 0) != 5) throw new AssertionError("at least one step");
+        if (ScanGuide.stepCm(12.4, 0) != 10) throw new AssertionError("12.4 -> 10");
+        if (ScanGuide.stepCm(12.6, 0) != 15) throw new AssertionError("12.6 -> 15");
+        if (ScanGuide.stepCm(23.8, 0) != 25) throw new AssertionError("23.8 -> 25");
+        // Hysteresis: 15 stays down to 11.5 and up to 18.5.
+        if (ScanGuide.stepCm(11.6, 15) != 15) throw new AssertionError("15 held at 11.6");
+        if (ScanGuide.stepCm(11.4, 15) != 10) throw new AssertionError("15 -> 10 at 11.4");
+        if (ScanGuide.stepCm(18.4, 15) != 15) throw new AssertionError("15 held at 18.4");
+        if (ScanGuide.stepCm(18.6, 15) != 20) throw new AssertionError("15 -> 20 at 18.6");
+
+        ScanGuide guide = new ScanGuide();
+        Input g = good();
+        // The real scan: camera 12-24 cm above the lock.
+        expect(Hint.LOWER, guide.update(with(g, null, null, 0.238, null, null, null, null, null, null, null), 0), "high");
+        cm(25, guide, "23.8 cm");
+        guide.update(with(g, null, null, 0.146, null, null, null, null, null, null, null), 100);
+        cm(15, guide, "14.6 cm");
+        guide.update(with(g, null, null, 0.124, null, null, null, null, null, null, null), 200);
+        cm(15, guide, "12.4 cm held");
+        guide.update(with(g, null, null, 0.112, null, null, null, null, null, null, null), 300);
+        cm(10, guide, "11.2 cm");
+        // Overshoot during the 0.6 s hold: LOWER stays, its amount does not turn into the wrong direction.
+        expect(Hint.LOWER, guide.update(with(g, null, null, -0.06, null, null, null, null, null, null, null), 400), "held");
+        cm(10, guide, "held amount");
+        expect(Hint.HIGHER, guide.update(with(g, null, null, -0.12, null, null, null, null, null, null, null), 1000), "higher");
+        cm(10, guide, "12 cm up: Noch 10 cm höher");
+        // The lead's cases at 30 cm: +7 cm fits, +9 cm gives "Noch 10 cm tiefer".
+        ScanGuide fresh = new ScanGuide();
+        expect(Hint.OK, fresh.update(with(g, null, null, 0.07, null, null, null, null, null, null, null), 0), "+7 ok");
+        fresh.reset();
+        expect(Hint.LOWER, fresh.update(with(g, null, null, 0.09, null, null, null, null, null, null, null), 0), "+9");
+        cm(10, fresh, "+9 cm: Noch 10 cm tiefer");
+        // Height inside the tolerance and only the tilt rule left: no amount ("Etwas tiefer").
+        if (ScanGuide.PITCH_RULE_ENABLED) {
+            ScanGuide tilt = new ScanGuide();
+            tilt.update(with(g, null, null, 0.10, null, null, -25.0, null, null, null, null), 0);
+            cm(10, tilt, "height first");
+            expect(Hint.LOWER, tilt.update(with(g, null, null, 0.02, null, null, -25.0, null, null, null, null), 100), "tilt");
+            cm(0, tilt, "tilt has no amount");
+        }
+        expect(Hint.OK, guide.update(g, 1700), "ok");
+        cm(0, guide, "no amount when ok");
+    }
+
+    private static void cm(int expected, ScanGuide guide, String what) {
+        if (guide.heightCm() != expected) throw new AssertionError(what + ": expected " + expected + " cm, got " + guide.heightCm());
+    }
+
+    /** Tapped without a measured hit: wait, try each frame, take the first measured point, else assume. */
+    private static void lockSearch() {
+        double[] ray = {0, 0, 0, 0, 0, -1};
+        ScanGuide.LockSearch search = new ScanGuide.LockSearch(ray, 1000);
+        if (search.next(Double.NaN, null, 1000) != null) throw new AssertionError("no hit: waits");
+        if (search.next(0.05, "depth_image", 1500) != null) throw new AssertionError("too close does not count");
+        if (search.next(2.0, "feature_point", 2000) != null) throw new AssertionError("too far does not count");
+        ScanGuide.LockSearch.Lock lock = search.next(0.27, "depth_image", 2033);
+        if (lock == null || !lock.measured()) throw new AssertionError("measured hit ends the wait");
+        if (!"depth_image".equals(lock.method()) || lock.tries() != 4 || lock.waitMs() != 1033) {
+            throw new AssertionError("lock record: " + lock);
+        }
+        near(-0.27, lock.point()[2], 1e-12, "point on the tap ray");
+
+        // Timeout: nothing measured for LOCK_WAIT_MS -> assumed 30 cm along the ray, not earlier.
+        ScanGuide.LockSearch none = new ScanGuide.LockSearch(new double[]{1, 2, 3, 1, 0, 0}, 0);
+        for (long t = 0; t < ScanGuide.LOCK_WAIT_MS; t += 33) {
+            if (none.next(Double.NaN, null, t) != null) throw new AssertionError("gave up early at " + t);
+        }
+        ScanGuide.LockSearch.Lock assumed = none.next(Double.NaN, null, ScanGuide.LOCK_WAIT_MS);
+        if (assumed == null || assumed.measured() || !"assumed".equals(assumed.method())) {
+            throw new AssertionError("timeout: " + assumed);
+        }
+        near(1 + ScanGuide.ASSUMED_DISTANCE_M, assumed.point()[0], 1e-12, "assumed distance");
+        if (assumed.waitMs() != ScanGuide.LOCK_WAIT_MS || assumed.tries() != none.tries()) {
+            throw new AssertionError("timeout record: " + assumed);
+        }
+        // A hit in the very frame of the timeout still wins.
+        ScanGuide.LockSearch late = new ScanGuide.LockSearch(ray, 0);
+        ScanGuide.LockSearch.Lock last = late.next(0.31, "plane", ScanGuide.LOCK_WAIT_MS + 50);
+        if (last == null || !last.measured()) throw new AssertionError("late hit");
+    }
+
+    /** The surface along the tap ray from depth samples, and hit points that lie on the ray. */
+    private static void depthCrossing() {
+        int n = 0;
+        double[] t = new double[200], gap = new double[200];
+        // Door surface at 0.274 m along the ray, depth noise free.
+        for (double s = ScanGuide.MIN_ANCHOR_M; s <= ScanGuide.MAX_ANCHOR_M; s += ScanGuide.DEPTH_STEP_M) {
+            t[n] = s;
+            gap[n++] = 0.274 - s;
+        }
+        near(0.274, ScanGuide.surfaceAlong(t, gap, n), 1e-9, "crossing");
+        // Seen from the side: the samples project onto other pixels, the gap changes faster; still found.
+        for (int i = 0; i < n; i++) gap[i] = 1.6 * (0.274 - t[i]);
+        near(0.274, ScanGuide.surfaceAlong(t, gap, n), 1e-9, "oblique");
+        // A handle in front of the ray hides samples 0.15-0.20 m (they are 6+ cm behind it): no crossing
+        // there; the door behind still counts. Missing depth (NaN) is skipped.
+        for (int i = 0; i < n; i++) {
+            gap[i] = t[i] >= 0.15 && t[i] < 0.20 ? 0.09 - t[i] : 0.274 - t[i];
+            if (t[i] > 0.10 && t[i] < 0.12) gap[i] = Double.NaN;
+        }
+        near(0.274, ScanGuide.surfaceAlong(t, gap, n), 1e-9, "occluder skipped");
+        // A long run without depth before an occluder does not widen the tolerance: no crossing at the
+        // occluder (12 cm in front of the samples), the door counts.
+        for (int i = 0; i < n; i++) {
+            gap[i] = t[i] >= 0.20 && t[i] < 0.24 ? 0.08 - t[i] : 0.274 - t[i];
+            if (t[i] > 0.10 && t[i] < 0.20) gap[i] = Double.NaN;
+        }
+        near(0.274, ScanGuide.surfaceAlong(t, gap, n), 1e-9, "no widening after a hole");
+        for (int i = 0; i < n; i++) gap[i] = Double.NaN;
+        if (!Double.isNaN(ScanGuide.surfaceAlong(t, gap, n))) throw new AssertionError("no depth: no surface");
+
+        double[] ray = {0, 0, 0, 0, 0, -1};
+        near(0.30, ScanGuide.alongRay(ray, new double[]{0.004, 0, -0.30}), 1e-12, "on the ray");
+        if (!Double.isNaN(ScanGuide.alongRay(ray, new double[]{0.03, 0, -0.30}))) throw new AssertionError("3 cm off");
+        if (!Double.isNaN(ScanGuide.alongRay(ray, new double[]{0, 0, 0.30}))) throw new AssertionError("behind");
+    }
+
     private static void sides() {
         if (ScanGuide.side(true, -0.8, 0.1) != ScanGuide.Side.LEFT) throw new AssertionError("left");
         if (ScanGuide.side(true, 0.6, -0.2) != ScanGuide.Side.RIGHT) throw new AssertionError("right");
@@ -69,7 +203,7 @@ public final class ScanGuideTest {
     private static void hold() {
         ScanGuide guide = new ScanGuide();
         Input g = good();
-        Input high = with(g, null, null, 0.06, null, null, null, null, null, null, null);
+        Input high = with(g, null, null, 0.10, null, null, null, null, null, null, null);
         Input left = with(g, -0.7, null, null, null, null, null, null, null, null, null);
         expect(Hint.TAP, guide.update(Input.unanchored(), 0), "start");
         expect(Hint.LOWER, guide.update(high, 10), "anchor set: at once");

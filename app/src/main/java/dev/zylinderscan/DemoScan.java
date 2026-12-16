@@ -20,7 +20,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * adb shell am start -n dev.zylinderscan/.ScanActivity --ez demo true [--es demo_state result]
  * States: preparing, ready, editing, help, recording, fast, more, analysing, result, failure, partial, control,
  * history, history-empty, history-undo, history-clear, history-entry,
- * guide-tap, guide-high, guide-far, guide-ok, guide-edge (scan guide m12).
+ * guide-tap, guide-high, guide-far, guide-ok, guide-edge (scan guide m12), guide-search, guide-estimated.
  */
 final class DemoScan {
     static final String EXTRA_DEMO = "demo";
@@ -84,6 +84,16 @@ final class DemoScan {
             case "guide-tap" -> screen.showIdle(null);
             case "guide-high" -> recording(new ScanScreen.Sweep(0.4f, 0.42f, 1, 16, false, false), ScanGuide.Hint.LOWER,
                     0, -0.23f, 1);
+            // Tapped without a measured point: the search, and its fallback with the dashed (estimated) ring.
+            case "guide-search" -> {
+                screen.showIdle(null);
+                screen.setSearching(true);
+            }
+            case "guide-estimated" -> {
+                screen.setAnchored(true);
+                screen.aim().show(new AimView.State(true, true, 0.04f, 0.06f, Float.NaN, ScanGuide.Hint.OK));
+                screen.showAim(new ScanScreen.Guide(ScanGuide.Hint.OK, 0, ScanGuide.Side.LEFT, 0));
+            }
             case "guide-far" -> recording(new ScanScreen.Sweep(0.45f, 0.47f, 1, 18, false, false), ScanGuide.Hint.CLOSER,
                     0, 0, TARGET_CM / 42f);
             case "guide-ok" -> recording(new ScanScreen.Sweep(0.55f, 0.58f, 1, 22, false, false), ScanGuide.Hint.OK,
@@ -106,7 +116,8 @@ final class DemoScan {
     private void recording(ScanScreen.Sweep sweep, ScanGuide.Hint hint, float x, float y, float ringScale) {
         screen.setAnchored(true);
         ScanGuide.Side side = ScanGuide.side(true, x, y);
-        screen.showRecording(sweep, new ScanScreen.Guide(hint, Math.round(TARGET_CM / ringScale), side));
+        int heightCm = hint == ScanGuide.Hint.LOWER || hint == ScanGuide.Hint.HIGHER ? 15 : 0;
+        screen.showRecording(sweep, new ScanScreen.Guide(hint, Math.round(TARGET_CM / ringScale), side, heightCm));
         screen.aim().show(new AimView.State(true, true, x, y, ringScale, hint));
     }
 
@@ -114,7 +125,7 @@ final class DemoScan {
     void aimTap() {
         screen.setAnchored(true);
         screen.aim().show(new AimView.State(true, true, 0, 0, 1, ScanGuide.Hint.OK));
-        screen.showAim(new ScanScreen.Guide(ScanGuide.Hint.OK, Math.round(TARGET_CM), ScanGuide.Side.LEFT));
+        screen.showAim(new ScanScreen.Guide(ScanGuide.Hint.OK, Math.round(TARGET_CM), ScanGuide.Side.LEFT, 0));
     }
 
     void startScan() {

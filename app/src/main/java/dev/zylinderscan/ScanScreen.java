@@ -57,9 +57,13 @@ final class ScanScreen {
         void onAimTap(float x, float y);
     }
 
-    /** The scan guide's hint for the pill, with the distance (cm) and, for CENTER, the side of the lock. */
-    record Guide(ScanGuide.Hint hint, int distanceCm, ScanGuide.Side side) {
-        static final Guide TAP = new Guide(ScanGuide.Hint.TAP, 0, ScanGuide.Side.LEFT);
+    /**
+     * The scan guide's hint for the pill, with the distance (cm), for CENTER the side of the lock, and for
+     * LOWER/HIGHER the height to go (cm, 0 = no amount).
+     */
+    record Guide(ScanGuide.Hint hint, int distanceCm, ScanGuide.Side side, int heightCm) {
+        static final Guide TAP = new Guide(ScanGuide.Hint.TAP, 0, ScanGuide.Side.LEFT, 0);
+        static final Guide SEARCH = new Guide(ScanGuide.Hint.SEARCH, 0, ScanGuide.Side.LEFT, 0);
     }
 
     /** Swing state for the UI, built on the GL thread from SweepTracker and the frame count. */
@@ -130,6 +134,7 @@ final class ScanScreen {
     private int pillLook = LOOK_CLASSIC;
     private int pillIcon;
     private volatile boolean anchored;
+    private boolean searching;
     private Guide lastGuide = Guide.TAP;
     private int lastFrames = -1;
     private int lastGuidePercent = -1;
@@ -326,7 +331,7 @@ final class ScanScreen {
         if (!tracking) {
             setPill(R.color.dot_searching, str(R.string.pill_searching), str(R.string.pill_searching_hint), -1, false);
         } else {
-            setGuidePill(anchored ? lastGuide : Guide.TAP, false, 0);
+            setGuidePill(anchored ? lastGuide : searching ? Guide.SEARCH : Guide.TAP, false, 0);
         }
         aim.setTapEnabled(tracking);
         if (!tracking) aim.show(null);
@@ -506,6 +511,7 @@ final class ScanScreen {
     /** The lock was set (or cleared for a new scan); the shutter needs it. */
     void setAnchored(boolean value) {
         anchored = value;
+        searching = false;
         lastGuide = Guide.TAP;
         if (mode != Mode.READY) return;
         shutter.setEnabled(tracking && anchored);
@@ -513,6 +519,12 @@ final class ScanScreen {
             setGuidePill(Guide.TAP, false, 0);
             aim.show(AimView.State.TAP);
         }
+    }
+
+    /** Tapped, but no point on the lock measured yet: "Handy leicht bewegen" until the lock is set. */
+    void setSearching(boolean value) {
+        searching = value;
+        if (mode == Mode.READY && !anchored) setGuidePill(value ? Guide.SEARCH : Guide.TAP, false, 0);
     }
 
     /** About 15 times per second before the recording, once the lock is set. */
@@ -575,8 +587,12 @@ final class ScanScreen {
         switch (g.hint()) {
             case TAP -> setHintPill(LOOK_GLASS, R.drawable.ic_hint_tap, str(R.string.hint_tap),
                     activity.getString(R.string.hint_tap_detail, TARGET_CM));
-            case LOWER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_down, str(R.string.hint_lower), null);
-            case HIGHER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_up, str(R.string.hint_higher), null);
+            case SEARCH -> setHintPill(LOOK_GLASS, R.drawable.ic_hint_move, str(R.string.hint_search),
+                    str(R.string.hint_search_detail));
+            case LOWER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_down, g.heightCm() > 0
+                    ? activity.getString(R.string.hint_lower_cm, g.heightCm()) : str(R.string.hint_lower), null);
+            case HIGHER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_up, g.heightCm() > 0
+                    ? activity.getString(R.string.hint_higher_cm, g.heightCm()) : str(R.string.hint_higher), null);
             case CLOSER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_closer, str(R.string.hint_closer),
                     activity.getString(R.string.hint_distance, g.distanceCm(), TARGET_CM));
             case FARTHER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_farther, str(R.string.hint_farther),
