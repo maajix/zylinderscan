@@ -38,14 +38,7 @@ import org.json.JSONObject;
 
 final class ScanArchive {
     private static final String TAG = "ZylinderScan";
-    private static final int MAX_FRAMES = 60;
-    /**
-     * One frame per yaw bin: swinging back over a range already filmed (left, back over the front, then right) adds
-     * no frames, so the budget lasts for both sides (+-50 degrees: up to 50 frames).
-     */
-    private static final double YAW_BIN_DEG = 2;
     private static final int THUMB_SIDE = 192;
-    private static final long MIN_INTERVAL_NS = 150_000_000L;
 
     /** The saved history entry; overlay is null when no analysis ran or nothing could be drawn. */
     record Result(ScanHistory.Entry entry, Bitmap overlay) {}
@@ -60,8 +53,7 @@ final class ScanArchive {
     // Written on the GL thread, read by writer tasks submitted afterwards.
     private int queued;
     private int quarterTurns;
-    private final java.util.Set<Integer> yawBins = new java.util.HashSet<>();
-    private long lastFrameNs;
+    private final FrameBudget budget = new FrameBudget();
     private volatile JSONObject frameTimes;
     private volatile JSONObject lock;
     // The screw tap (set before the first frame, written at the end): scan.json screw_tap, tap/frame.json, tap/gray.png.
@@ -72,8 +64,8 @@ final class ScanArchive {
     private volatile int tapHeight;
     // Debug timing: frames the GL thread had to defer because the writer was busy, and writer-side ms.
     private volatile int busySkips;
-    private final float[] writerMs = new float[MAX_FRAMES];
-    private final float[] pngMs = new float[MAX_FRAMES];
+    private final float[] writerMs = new float[FrameBudget.MAX_FRAMES];
+    private final float[] pngMs = new float[FrameBudget.MAX_FRAMES];
     // Set by the gray.png thread, read by the writer thread after join().
     private int grayFrames;
     private double grayTotalMs;
@@ -187,11 +179,7 @@ final class ScanArchive {
      */
     boolean collect(Frame frame, Pose cameraToAnchor, float[] gravityUp, double yawDeg) throws JSONException {
         long timestamp = frame.getTimestamp();
-        if (queued >= MAX_FRAMES || timestamp == 0) return false;
-        int bin = (int) Math.floor(yawDeg / YAW_BIN_DEG);
-        if (queued > 0 && (timestamp - lastFrameNs < MIN_INTERVAL_NS || yawBins.contains(bin))) {
-            return false;
-        }
+        if (!budget.wants(timestamp, yawDeg)) return false;
         // Writer still busy with three frames: skip this one, the next frame is tried again.
         RawImage raw = free.poll();
         if (raw == null) {
@@ -202,8 +190,7 @@ final class ScanArchive {
         try {
             enqueueFrame(frame, cameraToAnchor, gravityUp, raw);
             enqueued = true;
-            lastFrameNs = timestamp;
-            yawBins.add(bin);
+            budget.taken(timestamp, yawDeg);
         } catch (NotYetAvailableException ignored) {
         } finally {
             if (!enqueued) free.add(raw);
