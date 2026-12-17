@@ -41,10 +41,14 @@ public final class ScanGuideTest {
 
     /** Distance from the snapped head: the real demo tap (r 30.7 px, fx 1316, 9.2 mm) gives 0.197 m. */
     private static void screwDistance() {
-        near(0.1972, ScanGuide.screwDistance(1316, 30.7, 9.2, 1), 5e-4, "demo tap");
-        near(0.1972 / 0.9, ScanGuide.screwDistance(1316, 30.7, 9.2, 0.9), 5e-4, "off-axis tap");
-        check(Double.isNaN(ScanGuide.screwDistance(1316, 3, 9.2, 1)), "2 m is out of range");
-        check(Double.isNaN(ScanGuide.screwDistance(1316, 0, 9.2, 1)), "no radius");
+        near(0.1972, ScanGuide.screwDistance(1316, 30.7, 9.2, 1, 1), 5e-4, "demo tap");
+        near(0.1972 / 0.9, ScanGuide.screwDistance(1316, 30.7, 9.2, 0.9, 1), 5e-4, "off-axis tap");
+        // Landscape tap 36 deg from above: head 28.6 px wide, snapped 26.49 px; triangulated 0.2304 m (ARCore scale).
+        near(0.2250, ScanGuide.screwDistance(1432.13, 26.49, 9.2, 1, Math.cos(Math.toRadians(35.9))), 5e-4, "from above");
+        // Portrait tap 16 deg from above: snapped 30.0 px, triangulated 0.2163 m.
+        near(0.2155, ScanGuide.screwDistance(1429.67, 30.006, 9.2, 0.9995, Math.cos(Math.toRadians(15.7))), 1e-3, "slightly above");
+        check(Double.isNaN(ScanGuide.screwDistance(1316, 3, 9.2, 1, 1)), "2 m is out of range");
+        check(Double.isNaN(ScanGuide.screwDistance(1316, 0, 9.2, 1, 1)), "no radius");
     }
 
     /** Lock centred at 30 cm, camera level and at lock height; recording, nothing else wrong. */

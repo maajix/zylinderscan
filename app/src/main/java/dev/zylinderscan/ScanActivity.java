@@ -653,7 +653,10 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             if (snapped != null) {
                 // The screw head of known size gives the distance at once: no waiting, height hints right away.
                 double cosine = Geo.dot(Geo.unit(direction), ref.forward());
-                double distance = ScanGuide.screwDistance(ref.fx, snapped.r(), tapScrewMm, cosine);
+                // ARCore's world y axis points up: the ray's angle to the horizontal foreshortens the head.
+                double rise = Geo.unit(direction)[1];
+                double distance = ScanGuide.screwDistance(ref.fx, snapped.r(), tapScrewMm, cosine,
+                        Math.sqrt(Math.max(0, 1 - rise * rise)));
                 if (!Double.isNaN(distance)) {
                     lockTriState = "screw_size";
                     setLock(new ScanGuide.LockSearch.Lock(ScanGuide.along(search.ray, distance), "screw_size", 0, 1, true));

@@ -277,10 +277,16 @@ final class ScanGuide {
      * fxPx; cosine: between the ray and the optical axis. NaN outside MIN_ANCHOR_M..MAX_ANCHOR_M. The snapped head
      * gives the distance at once (real scan: 0.191 m against 0.180 m solved from two screws), where triangulating
      * the tap patch on a plain door found no match in 183 tries.
+     *
+     * levelCosine: cosine of the ray's angle to the horizontal. The faceplate is upright, so seen from above or
+     * below the head is an ellipse, its height shortened by that cosine, and the snapped circle lies between width
+     * and height. Two real taps against the head triangulated over the scan: 36 deg down snapped 26.5 px for a
+     * 28.6 px wide head, the lock 8 % too far (the ring slid off the screw at once); 16 deg down 1.5 % too far.
+     * Scaled by (1 + levelCosine) / 2: -2.3 % and -0.4 %.
      */
-    static double screwDistance(double fxPx, double radiusPx, double screwMm, double cosine) {
-        if (!(radiusPx > 0) || !(screwMm > 0) || !(cosine > 0.5)) return Double.NaN;
-        double d = fxPx * screwMm / 2000 / radiusPx / cosine;
+    static double screwDistance(double fxPx, double radiusPx, double screwMm, double cosine, double levelCosine) {
+        if (!(radiusPx > 0) || !(screwMm > 0) || !(cosine > 0.5) || !(levelCosine > 0.5)) return Double.NaN;
+        double d = fxPx * screwMm / 2000 / radiusPx / cosine * (1 + Math.min(1, levelCosine)) / 2;
         return d >= MIN_ANCHOR_M && d <= MAX_ANCHOR_M ? d : Double.NaN;
     }
 
