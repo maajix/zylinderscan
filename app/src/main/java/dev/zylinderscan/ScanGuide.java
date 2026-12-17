@@ -7,14 +7,15 @@ package dev.zylinderscan;
  */
 final class ScanGuide {
     /** Camera height above or below the lock along gravity before a hint, at least (m). */
-    static final double HEIGHT_TOLERANCE_M = 0.04;
+    static final double HEIGHT_TOLERANCE_M = 0.06;
     /**
      * Camera elevation above or below the lock that still measures well (synthetic sweep: fine up to about
-     * 29 degrees, fails at 35): the height tolerance is max(HEIGHT_TOLERANCE_M, distance * tan of this).
+     * 29 degrees, fails at 35): the height tolerance is max(HEIGHT_TOLERANCE_M, distance * tan of this). 15 until
+     * b13: a tester held 4 to 9 cm above the lock at 27 cm and got "tiefer" on 9 of 60 frames for nothing.
      */
-    static final double MAX_ELEVATION_DEG = 15;
+    static final double MAX_ELEVATION_DEG = 22;
     /** Camera tilt up or down that counts as too high or too low (degrees), if PITCH_RULE_ENABLED. */
-    static final double MAX_PITCH_DEG = 20;
+    static final double MAX_PITCH_DEG = 25;
     /**
      * Whether a steep tilt alone gives "tiefer"/"höher" (without a height amount). Off: with the lock centred
      * the tilt equals the elevation, which the height tolerance already covers.
@@ -24,8 +25,13 @@ final class ScanGuide {
     static final boolean PITCH_RULE_ENABLED = true;
     /** Height hints name the way to go, rounded to this step (cm). */
     static final int HEIGHT_STEP_CM = 5;
-    static final double MIN_DISTANCE_M = 0.25;
-    static final double MAX_DISTANCE_M = 0.35;
+    /**
+     * Distance window without a hint. Synthetic 1920 px sweeps with pose noise (4 seeds each, max error): 0.22-0.32 m
+     * 0.60 mm, 0.34-0.42 m 0.76 mm, 0.17-0.23 m 1.23 mm and no value twice. 0.25-0.35 until b13 gave a tester 10 of 60
+     * frames "näher"/"weiter weg" between 0.23 and 0.36 m.
+     */
+    static final double MIN_DISTANCE_M = 0.23;
+    static final double MAX_DISTANCE_M = 0.40;
     static final double TARGET_DISTANCE_M = 0.30;
     /** The lock has to stay inside this middle part of the frame, per axis (0.5 = middle 50 %). */
     static final double CENTER_FRACTION = 0.5;

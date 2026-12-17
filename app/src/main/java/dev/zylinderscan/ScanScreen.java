@@ -146,6 +146,11 @@ final class ScanScreen {
     private int lastGuidePercent = -1;
     private double screwMm = 9.2;
 
+    /** Ready for a recording: the lock was just set by a tap on the camera screen. */
+    boolean canAutoStart() {
+        return mode == Mode.READY;
+    }
+
     /** The entered screw head diameter (mm). */
     double screwMm() {
         return screwMm;

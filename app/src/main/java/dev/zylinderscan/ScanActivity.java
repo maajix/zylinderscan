@@ -276,6 +276,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
     @Override public void onAimTap(float x, float y) {
         if (demo != null) {
             demo.aimTap();
+            if (screen.canAutoStart()) demo.startScan();
             return;
         }
         if (!running || !tracking || scanning) return;
@@ -283,9 +284,12 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         surface.queueEvent(() -> renderer.tap(x, y, mm));
     }
 
-    private void lockChanged(boolean set) {
+    private void lockChanged(boolean set, boolean measured) {
         anchored = set;
         screen.setAnchored(set);
+        // The tap on the screw starts the recording: testers took the shutter for a photo and swung at once. An
+        // assumed lock (dashed ring, distance unknown) waits for the shutter so it can still be tapped anew.
+        if (set && measured && screen.canAutoStart()) onStartScan(screen.screwMm());
     }
 
     @Override public void onStopScan() {
@@ -907,7 +911,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             if (aimFeaturesOn) configureAimFeatures(false);
             Log.i(TAG, "Lock set by " + found.method() + " after " + found.waitMs() + " ms, " + found.tries()
                     + " tries, " + depthImages + " depth images");
-            runOnUiThread(() -> lockChanged(true));
+            boolean measured = found.measured();
+            runOnUiThread(() -> lockChanged(true, measured));
         }
 
         /** Ends a search without a lock (pause, other screen, recording). */
@@ -988,7 +993,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             lastMeasure = null;
             guide.reset();
             shownGuide = ScanScreen.Guide.TAP;
-            runOnUiThread(() -> lockChanged(false));
+            runOnUiThread(() -> lockChanged(false, false));
         }
 
         /**

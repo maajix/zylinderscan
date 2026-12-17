@@ -70,27 +70,30 @@ public final class ScanGuideTest {
         expect(Hint.CENTER, ScanGuide.evaluate(with(g, null, null, null, null, null, null, null, null, null, false)), "behind");
         // The lock leaving the frame wins over everything else.
         expect(Hint.CENTER, ScanGuide.evaluate(with(g, 0.8, null, 0.10, 0.6, null, -30.0, null, true, null, null)), "order");
-        // At 30 cm the tolerance is 30 cm * tan(15 deg) = 8.0 cm.
-        expect(Hint.LOWER, ScanGuide.evaluate(with(g, null, null, 0.09, null, null, null, null, null, null, null)), "high");
-        expect(Hint.HIGHER, ScanGuide.evaluate(with(g, null, null, -0.12, null, null, null, null, null, null, null)), "low");
-        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, 0.07, null, null, null, null, null, null, null)), "7 cm ok");
-        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, -0.07, null, null, null, null, null, null, null)), "-7 cm ok");
+        // At 30 cm the tolerance is 30 cm * tan(22 deg) = 12.1 cm.
+        expect(Hint.LOWER, ScanGuide.evaluate(with(g, null, null, 0.13, null, null, null, null, null, null, null)), "high");
+        expect(Hint.HIGHER, ScanGuide.evaluate(with(g, null, null, -0.15, null, null, null, null, null, null, null)), "low");
+        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, 0.11, null, null, null, null, null, null, null)), "11 cm ok");
+        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, -0.11, null, null, null, null, null, null, null)), "-11 cm ok");
+        // The b13 test scan: 9 cm above at 27 cm, looking 17 degrees down: no hint.
+        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, 0.09, 0.27, null, -17.0, null, null, null, null)), "tester");
         // Close up the tolerance does not drop under HEIGHT_TOLERANCE_M.
-        expect(Hint.LOWER, ScanGuide.evaluate(with(g, null, null, 0.045, 0.10, null, null, null, null, null, null)), "4 cm floor");
+        expect(Hint.LOWER, ScanGuide.evaluate(with(g, null, null, 0.065, 0.10, null, null, null, null, null, null)), "6 cm floor");
         // Assumed lock: no height hint (its height is a guess), centring still applies.
         expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, 0.20, Double.NaN, false, null, null, null, null, null)), "fallback high");
         expect(Hint.CENTER, ScanGuide.evaluate(with(g, 0.8, null, 0.20, Double.NaN, false, null, null, null, null, null)), "fallback centre");
-        // The user's scan: camera looking down about 24 degrees, height itself just inside the tolerance.
+        // Looking down 27 degrees, height itself inside the tolerance.
         Hint tilt = ScanGuide.PITCH_RULE_ENABLED ? Hint.LOWER : Hint.OK;
-        expect(tilt, ScanGuide.evaluate(with(g, null, null, 0.03, null, null, -24.0, null, null, null, null)), "pitch down");
+        expect(tilt, ScanGuide.evaluate(with(g, null, null, 0.03, null, null, -27.0, null, null, null, null)), "pitch down");
         expect(ScanGuide.PITCH_RULE_ENABLED ? Hint.HIGHER : Hint.OK,
-                ScanGuide.evaluate(with(g, null, null, null, null, null, 21.0, null, null, null, null)), "pitch up");
-        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, null, null, null, -19.9, null, null, null, null)), "pitch ok");
+                ScanGuide.evaluate(with(g, null, null, null, null, null, 26.0, null, null, null, null)), "pitch up");
+        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, null, null, null, -24.9, null, null, null, null)), "pitch ok");
         // Height before distance.
-        expect(Hint.LOWER, ScanGuide.evaluate(with(g, null, null, 0.15, 0.45, null, null, null, null, null, null)), "h first");
+        expect(Hint.LOWER, ScanGuide.evaluate(with(g, null, null, 0.20, 0.45, null, null, null, null, null, null)), "h first");
         expect(Hint.CLOSER, ScanGuide.evaluate(with(g, null, null, null, 0.42, null, null, null, null, null, null)), "far");
         expect(Hint.FARTHER, ScanGuide.evaluate(with(g, null, null, null, 0.20, null, null, null, null, null, null)), "near");
-        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, null, 0.35, null, null, null, null, null, null)), "35 cm");
+        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, null, 0.39, null, null, null, null, null, null)), "39 cm");
+        expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, null, 0.24, null, null, null, null, null, null)), "24 cm");
         // Fallback anchor: the distance is only assumed, so closer/farther never appear.
         expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, null, 0.42, false, null, null, null, null, null)), "fallback far");
         expect(Hint.OK, ScanGuide.evaluate(with(g, null, null, null, 0.10, false, null, null, null, null, null)), "fallback near");
@@ -115,32 +118,32 @@ public final class ScanGuideTest {
 
         ScanGuide guide = new ScanGuide();
         Input g = good();
-        // The real scan: camera 12-24 cm above the lock.
+        // An earlier real scan: camera 12-24 cm above the lock (tolerance at 30 cm: 12.1 cm).
         expect(Hint.LOWER, guide.update(with(g, null, null, 0.238, null, null, null, null, null, null, null), 0), "high");
         cm(25, guide, "23.8 cm");
         guide.update(with(g, null, null, 0.146, null, null, null, null, null, null, null), 100);
         cm(15, guide, "14.6 cm");
-        guide.update(with(g, null, null, 0.124, null, null, null, null, null, null, null), 200);
-        cm(15, guide, "12.4 cm held");
+        guide.update(with(g, null, null, 0.135, null, null, null, null, null, null, null), 200);
+        cm(15, guide, "13.5 cm held");
         guide.update(with(g, null, null, 0.112, null, null, null, null, null, null, null), 300);
-        cm(10, guide, "11.2 cm");
+        cm(15, guide, "inside the tolerance during the hold: amount held");
         // Overshoot during the 0.6 s hold: LOWER stays, its amount does not turn into the wrong direction.
         expect(Hint.LOWER, guide.update(with(g, null, null, -0.06, null, null, null, null, null, null, null), 400), "held");
-        cm(10, guide, "held amount");
-        expect(Hint.HIGHER, guide.update(with(g, null, null, -0.12, null, null, null, null, null, null, null), 1000), "higher");
-        cm(10, guide, "12 cm up: Noch 10 cm höher");
-        // The lead's cases at 30 cm: +7 cm fits, +9 cm gives "Noch 10 cm tiefer".
+        cm(15, guide, "held amount");
+        expect(Hint.HIGHER, guide.update(with(g, null, null, -0.16, null, null, null, null, null, null, null), 1000), "higher");
+        cm(15, guide, "16 cm up: Noch 15 cm höher");
+        // At 30 cm: +11 cm fits, +13 cm gives "Noch 15 cm tiefer".
         ScanGuide fresh = new ScanGuide();
-        expect(Hint.OK, fresh.update(with(g, null, null, 0.07, null, null, null, null, null, null, null), 0), "+7 ok");
+        expect(Hint.OK, fresh.update(with(g, null, null, 0.11, null, null, null, null, null, null, null), 0), "+11 ok");
         fresh.reset();
-        expect(Hint.LOWER, fresh.update(with(g, null, null, 0.09, null, null, null, null, null, null, null), 0), "+9");
-        cm(10, fresh, "+9 cm: Noch 10 cm tiefer");
+        expect(Hint.LOWER, fresh.update(with(g, null, null, 0.13, null, null, null, null, null, null, null), 0), "+13");
+        cm(15, fresh, "+13 cm: Noch 15 cm tiefer");
         // Height inside the tolerance and only the tilt rule left: no amount ("Etwas tiefer").
         if (ScanGuide.PITCH_RULE_ENABLED) {
             ScanGuide tilt = new ScanGuide();
-            tilt.update(with(g, null, null, 0.10, null, null, -25.0, null, null, null, null), 0);
-            cm(10, tilt, "height first");
-            expect(Hint.LOWER, tilt.update(with(g, null, null, 0.02, null, null, -25.0, null, null, null, null), 100), "tilt");
+            tilt.update(with(g, null, null, 0.14, null, null, -30.0, null, null, null, null), 0);
+            cm(15, tilt, "height first");
+            expect(Hint.LOWER, tilt.update(with(g, null, null, 0.02, null, null, -30.0, null, null, null, null), 100), "tilt");
             cm(0, tilt, "tilt has no amount");
         }
         expect(Hint.OK, guide.update(g, 1700), "ok");
@@ -231,7 +234,7 @@ public final class ScanGuideTest {
     private static void hold() {
         ScanGuide guide = new ScanGuide();
         Input g = good();
-        Input high = with(g, null, null, 0.10, null, null, null, null, null, null, null);
+        Input high = with(g, null, null, 0.14, null, null, null, null, null, null, null);
         Input left = with(g, -0.7, null, null, null, null, null, null, null, null, null);
         expect(Hint.TAP, guide.update(Input.unanchored(), 0), "start");
         expect(Hint.LOWER, guide.update(high, 10), "anchor set: at once");
