@@ -1,6 +1,7 @@
 package dev.zylinderscan;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -172,6 +173,7 @@ final class CylinderAnalyzer {
 
         // 2) Per side: the chosen rosette, else an escutcheon or square rosette (straight vertical rims), else a
         //    single gated round rosette.
+        boolean[] missing = new boolean[2];
         Circle3[] faces = new Circle3[2];
         boolean[] plate = new boolean[2];
         PlateFinder.Lines[] plateLines = new PlateFinder.Lines[2];
@@ -216,7 +218,12 @@ final class CylinderAnalyzer {
                     rosetteNote = fmt("s0=%.1f r=%.2fmm frames=%d used=%d cover=%.2f rms=%.2fpx sigN=%.2fdeg", outer.s(),
                             fit.circle().radius() * 1000, fit.frames(), fit.used(), coverage, fit.rmsPx(), fit.sigmaNormalDeg());
                 }
-                if (fit != null && coverage >= ROSETTE_MIN_COVERAGE && fit.rmsPx() <= ROSETTE_MAX_RMS) {
+                // Gates in pixels were tuned at REFERENCE_FX_PX; edge blur and pose error grow with the focal length.
+                double maxRms = fit == null ? 0 : ROSETTE_MAX_RMS * Math.max(1, fitFrames.get(0).fx / REFERENCE_FX_PX);
+                double contrast = fit == null || coverage < ROSETTE_MIN_COVERAGE || fit.rmsPx() > maxRms ? 0
+                        : rimContrast(fit.circle(), fitFrames);
+                if (fit != null) rosetteNote += fmt(" contrast=%.2f", contrast);
+                if (fit != null && coverage >= ROSETTE_MIN_COVERAGE && fit.rmsPx() <= maxRms && contrast >= ROSETTE_MIN_CONTRAST) {
                     faces[k] = fit.circle();
                     faceRms[k] = fit.rmsPx();
                     faceSigN[k] = fit.sigmaNormalDeg();
@@ -235,9 +242,15 @@ final class CylinderAnalyzer {
                 debug.printf(Locale.ROOT, "plate side %d:%s%n", side, sb);
             }
             PlateFinder.Plate fit = pl == null ? null : PlateFinder.refine(pl, sideFrameList, screwRef, n0, up0, m0, side, null);
+            if (fit != null && (fit.used() < PLATE_MIN_USED || fit.frames() < PLATE_MIN_FRAMES)) {
+                // A few short straight edges (a door gap, a round rosette seen at an angle) are no plate.
+                rosetteNote += fmt(" weakPlate used=%d frames=%d", fit.used(), fit.frames());
+                fit = null;
+            }
             if (fit == null) {
                 diag.append(" | ").append(side < 0 ? "left" : "right").append(" rejected rosette ").append(rosetteNote);
-                return Measurement.failed("Keine Rosette und kein Schutzbeschlag auf der " + name + " Türseite sicher erkannt.", diag.toString());
+                missing[k] = true;
+                continue;
             }
             plate[k] = true;
             plateLines[k] = new PlateFinder.Lines(fit.sMm(), fit.c1(), fit.c2(), fit.bLo() - 4, fit.bHi() + 4, pl.score());
@@ -249,6 +262,16 @@ final class CylinderAnalyzer {
                     fit.frames(), fit.used(), fit.rmsPx(), fit.sigmaNormalDeg(), rosetteNote));
         }
 
+        // Both sides or no value: with one side alone the single strongest circle there was the wrong object in
+        // synthetic scans (up to 12 mm off, no noise); the pair on one axis is what rules that out.
+        if (missing[0] || missing[1]) {
+            String msg = missing[0] && missing[1]
+                    ? "Rosetten auf beiden Türseiten nicht sicher erkannt. Scanne erneut und schwenke ganz nach links und ganz nach rechts."
+                    : missing[0]
+                            ? "Linke Rosette bzw. linker Beschlag nicht sicher erkannt. Scanne erneut und schwenke weiter nach links."
+                            : "Rechte Rosette bzw. rechter Beschlag nicht sicher erkannt. Scanne erneut und schwenke weiter nach rechts.";
+            return Measurement.failed(msg, diag.toString());
+        }
         long tFaces = System.nanoTime();
         // Axis: face normals (both pointing right), plus the line through both rim centres when both are round.
         // The formal normal sigma ignores systematic errors (a knob hiding part of the rim, a chamfer); inflate it
@@ -324,17 +347,36 @@ final class CylinderAnalyzer {
             return Measurement.failed("Stulpschraube unterhalb des Zylinders nicht gefunden. Filme den Stulp vollständig.", diag.toString());
         }
         double[] sc = screw.fit().circle().center();
+        // Scale: the zero screw's head, unless another head on the faceplate line (same place along the axis and in
+        // depth, within 3 mm) fits clearly tighter and comes closer to the entered size. A poorly fitted head gave
+        // 8.79 mm for 9.2 mm and lengths 1.2 to 1.6 mm too long (synthetic scene b at 1920 px; rms 0.54 vs 0.10 px).
+        ScrewFit scaleScrew = screw;
+        for (ScrewFit s : screws) {
+            if (s == screw) continue;
+            double[] d = Geo.sub(s.fit().circle().center(), sc);
+            if (Math.abs(Geo.dot(d, axis)) > SCALE_SCREW_LINE_M || Math.abs(Geo.dot(d, m0)) > SCALE_SCREW_LINE_M) continue;
+            double rmsNow = scaleScrew.fit().rmsPx();
+            if (rmsNow < SCALE_SCREW_MIN_RMS || s.fit().rmsPx() > 0.5 * rmsNow) continue;
+            double keyS = Math.abs(2000 * s.fit().circle().radius() - screwDiameterMm);
+            double keyNow = Math.abs(2000 * scaleScrew.fit().circle().radius() - screwDiameterMm);
+            if (keyS < keyNow) scaleScrew = s;
+        }
+        if (scaleScrew != screw) {
+            diag.append(fmt(" | scaleScrew r=%.2fmm rms=%.2fpx (zero screw r=%.2fmm rms=%.2fpx)",
+                    scaleScrew.fit().circle().radius() * 1000, scaleScrew.fit().rmsPx(),
+                    screw.fit().circle().radius() * 1000, screw.fit().rmsPx()));
+        }
         double[] toScrew = Geo.sub(sc, faces[0].center());
         double screwAxisDist = Geo.norm(Geo.sub(toScrew, Geo.scale(axis, Geo.dot(toScrew, axis))));
         double arLeft = Geo.dot(axis, Geo.sub(sc, faces[0].center())) * 1000;
         double arRight = Geo.dot(axis, Geo.sub(faces[1].center(), sc)) * 1000;
-        double scale = screwDiameterMm / (2000 * screw.fit().circle().radius());
+        double scale = screwDiameterMm / (2000 * scaleScrew.fit().circle().radius());
         double left = arLeft * scale, right = arRight * scale;
         diag.append(fmt(" | screwAxisDist=%.1fmm scale=%.4f arcore=%.2f/%.2f", screwAxisDist * 1000, scale, arLeft, arRight));
         long tEnd = System.nanoTime();
         diag.append(fmt(" | ms edges=%d screws=%d sweep=%d faces=%d refit=%d", (tEdges - tStart) / 1000000, (tScrews - tEdges) / 1000000,
                 (tSweep - tScrews) / 1000000, (tFaces - tSweep) / 1000000, (tEnd - tFaces) / 1000000));
-        if (scale < 0.85 || scale > 1.15) {
+        if (scale < MIN_SCALE || scale > MAX_SCALE) {
             return Measurement.failed(fmt("Schraubenmaßstab unplausibel (%.0f %% Abweichung). Prüfe den Schraubenkopfdurchmesser.",
                     Math.abs(scale - 1) * 100), diag.toString());
         }
@@ -350,7 +392,25 @@ final class CylinderAnalyzer {
     static final double AXIS_ABOVE_MIN = 8, AXIS_ABOVE_MAX = 75;
     static final int MIN_FRAME_WIDTH = 1200;
     /** A real round rosette shows most of its rim (a knob hides some); spurious circles from straight plate rims do not. */
-    static final double ROSETTE_MIN_COVERAGE = 0.5, ROSETTE_MAX_RMS = 1.0;
+    static final double ROSETTE_MIN_COVERAGE = 0.4, ROSETTE_MAX_RMS = 1.0;
+    /** Focal length (px) the pixel gates were tuned at: synthetic 1280 px frames. */
+    static final double REFERENCE_FX_PX = 986;
+    /**
+     * Edge strength on the fitted rim over the strength 2 and 3.5 mm beside it (medians). Real rims: 2.4 to 10 (real
+     * scans 3.8 and 4.6); circles fitted to noise or to a square rosette's sides: 1.0 to 1.7.
+     */
+    static final double ROSETTE_MIN_CONTRAST = 2.0;
+    /** A plate needs long straight rims in many frames (real plates: 400+ points in 13+ frames; false ones 45 / 5). */
+    static final int PLATE_MIN_USED = 150, PLATE_MIN_FRAMES = 6;
+    /**
+     * Screw head size measured by ARCore over the entered one. ARCore's scale error is a few per cent; beyond this
+     * the wrong screw was taken as reference (8 mm screw for 9.2 mm: 1.13 gave lengths 3.6 mm too long).
+     */
+    static final double MIN_SCALE = 0.90, MAX_SCALE = 1.10;
+    /** Another faceplate screw may set the scale: on the zero screw's line within this, mm in metres. */
+    static final double SCALE_SCREW_LINE_M = 0.003;
+    /** ...and only when the zero screw's fit is this loose (px) and the other one's at most half of it. */
+    static final double SCALE_SCREW_MIN_RMS = 0.3;
     /** Both fittings sit on the parallel door faces. */
     static final double MAX_FACE_ANGLE_DEG = 3;
 
@@ -360,6 +420,53 @@ final class CylinderAnalyzer {
     }
 
     /** A plate must reach the height band above some screw where a cylinder can sit. */
+    /** Rim edge strength over the strength beside the rim; see ROSETTE_MIN_CONTRAST. */
+    static double rimContrast(Circle3 circle, List<ScanFrame> frames) {
+        List<Double> rim = new ArrayList<>(), beside = new ArrayList<>();
+        double[] offsets = {0, -0.002, 0.002, -0.0035, 0.0035};
+        for (ScanFrame f : frames) {
+            for (int k = 0; k < 180; k++) {
+                double th = 2 * Math.PI * k / 180;
+                for (double dr : offsets) {
+                    double r = circle.radius() + dr;
+                    double[] p = f.project(CircleFit.point(circle.center(), circle.normal(), r, th));
+                    double[] q = f.project(CircleFit.point(circle.center(), circle.normal(), r, th + 1e-3));
+                    if (p == null || q == null || !f.inside(p[0], p[1], 10)) continue;
+                    double tu = q[0] - p[0], tv = q[1] - p[1], tl = Math.hypot(tu, tv);
+                    if (tl < 1e-9) continue;
+                    // Strongest step within 0.5 mm (at least 1 px) across the rim.
+                    double window = Math.max(1, 0.0005 * f.fx / p[2]);
+                    double s = stepAcross(f, p[0], p[1], tv / tl, -tu / tl, window);
+                    if (Double.isNaN(s)) continue;
+                    (dr == 0 ? rim : beside).add(s);
+                }
+            }
+        }
+        if (rim.size() < 24 || beside.isEmpty()) return 0;
+        return median(rim) / Math.max(0.5, median(beside));
+    }
+
+    private static double stepAcross(ScanFrame f, double u, double v, double nx, double ny, double window) {
+        int half = (int) Math.ceil(window / 0.5) + 2;
+        double[] profile = new double[2 * half + 1];
+        for (int i = 0; i < profile.length; i++) {
+            double t = (i - half) * 0.5;
+            profile[i] = f.sample(u + t * nx, v + t * ny);
+            if (Double.isNaN(profile[i])) return Double.NaN;
+        }
+        double best = 0;
+        for (int i = 1; i < profile.length - 1; i++) {
+            if (Math.abs((i - half) * 0.5) <= window) best = Math.max(best, Math.abs(profile[i + 1] - profile[i - 1]));
+        }
+        return best;
+    }
+
+    private static double median(List<Double> v) {
+        List<Double> s = new ArrayList<>(v);
+        Collections.sort(s);
+        return s.get(s.size() / 2);
+    }
+
     private static boolean plateGated(PlateFinder.Lines pl, double[] screwB) {
         for (double b : screwB) if (pl.bHi() >= b + AXIS_ABOVE_MIN && pl.bLo() <= b + AXIS_ABOVE_MAX) return true;
         return false;
