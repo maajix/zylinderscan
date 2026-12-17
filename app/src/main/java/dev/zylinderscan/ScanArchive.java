@@ -510,6 +510,22 @@ final class ScanArchive {
         writer.shutdown();
     }
 
+    /** Drops the capture: no analysis, no ZIP, no history entry (a new tap restarts the recording). */
+    void discard() {
+        writer.execute(() -> {
+            try {
+                zip.close();
+            } catch (IOException e) {
+                Log.w(TAG, "Discarded ZIP not closed", e);
+            } finally {
+                analysisFrames.clear();
+                png.end();
+                temporary.delete();
+            }
+        });
+        writer.shutdown();
+    }
+
     /** Skips the analysis if it has not started yet; the ZIP is still saved. */
     void cancelAnalysis() {
         analysisCancelled = true;

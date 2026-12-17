@@ -147,6 +147,10 @@ final class ScanScreen {
     private double screwMm = 9.2;
 
     /** Ready for a recording: the lock was just set by a tap on the camera screen. */
+    boolean recording() {
+        return mode == Mode.RECORDING;
+    }
+
     boolean canAutoStart() {
         return mode == Mode.READY;
     }
@@ -383,7 +387,8 @@ final class ScanScreen {
     /** Called about 15 times per second while recording. */
     void showRecording(Sweep s, Guide g) {
         if (mode != Mode.RECORDING) {
-            aim.setTapEnabled(false);
+            // A tap at the start of the sweep sets the screw anew and restarts (ScanActivity.onAimTap).
+            aim.setTapEnabled(true);
             mode = Mode.RECORDING;
             showLayer(Mode.RECORDING);
             showMessage(null);

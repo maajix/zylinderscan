@@ -65,6 +65,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
     private static final double[] WORLD_UP = {0, 1, 0};
     private static final int CAMERA_PERMISSION = 1;
     private static final String TAG = "ZylinderScan";
+    /** Sweep share (0..1 of a side) up to which a tap during the recording restarts it. */
+    private static final double RETAP_MAX_SIDE = 0.25;
     private static final int MAX_IMAGE_PIXELS = 2_100_000;
     // Lock search tries kept in scan.json (one per frame; 6 s at 30 fps is 180).
     private static final int MAX_TRY_LOG = 240;
@@ -275,12 +277,18 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
 
     @Override public void onAimTap(float x, float y) {
         if (demo != null) {
+            if (screen.recording()) return;
             demo.aimTap();
             if (screen.canAutoStart()) demo.startScan();
             return;
         }
-        if (!running || !tracking || scanning) return;
+        if (!running || !tracking) return;
         double mm = screen.screwMm();
+        if (scanning) {
+            // Ring beside the screw: a new tap early in the sweep drops the recording and starts again from it.
+            if (screen.recording()) surface.queueEvent(() -> renderer.retap(x, y, mm));
+            return;
+        }
         surface.queueEvent(() -> renderer.tap(x, y, mm));
     }
 
@@ -527,6 +535,11 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 }
                 return;
             }
+            if (pendingRetap != null) {
+                float[] r = pendingRetap;
+                pendingRetap = null;
+                if (ready && restartOnScrew(frame, camera, r[0], r[1])) return;
+            }
             if (ready && anchor.getTrackingState() == TrackingState.TRACKING) {
                 try {
                     Pose worldToAnchor = anchor.getPose().inverse();
@@ -573,6 +586,63 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             pendingTap = new float[]{x, y};
         }
 
+        // A tap during the recording, handled on the next frame (restartOnScrew).
+        private float[] pendingRetap;
+        private double retapMm;
+        // Yaw zero of the running recording in world coordinates, and the one a restart keeps (begin).
+        private float[] zeroWorld;
+        private float[] keepZeroWorld;
+
+        private void retap(float x, float y, double screwMm) {
+            if (archive == null || sweep == null) return;
+            retapMm = screwMm;
+            pendingRetap = new float[]{x, y};
+        }
+
+        /**
+         * A tap during the recording restarts it, but only while neither side has reached RETAP_MAX_SIDE of its
+         * sweep and only on a screw head (ScrewFinder.snap around the tap): a thumb on the screen mid-sweep or off
+         * the faceplate changes nothing. The capture is dropped (no ZIP, no history), the tap sets the lock anew
+         * and the new recording keeps the first tap's view as its yaw zero, since a re-tap comes from the side.
+         */
+        private boolean restartOnScrew(Frame frame, Camera camera, float x, float y) {
+            if (sweep.left() >= RETAP_MAX_SIDE || sweep.right() >= RETAP_MAX_SIDE) return false;
+            camera.getViewMatrix(viewMatrix, 0);
+            camera.getProjectionMatrix(projectionMatrix, 0, 0.05f, 10f);
+            double[] inverse = ScanGuide.invert(ScanGuide.multiply(ScanGuide.toDouble(projectionMatrix),
+                    ScanGuide.toDouble(viewMatrix)));
+            if (inverse == null) return false;
+            double[] ray = ScanGuide.ray(inverse, 2 * x - 1, 1 - 2 * y);
+            double[] origin = ScanGuide.toDouble(camera.getPose().getTranslation());
+            ScrewFinder.Candidate snap = null;
+            try {
+                // A buffer of its own: refGray is the tap image the running archive still writes.
+                ScanFrame ref = lockFrame(frame, camera, null);
+                double[] image = ref.project(Geo.add(origin, new double[]{ray[3], ray[4], ray[5]}));
+                if (image != null) snap = ScrewFinder.snap(ref, image[0], image[1], ScrewFinder.TAP_WINDOW_PX);
+            } catch (NotYetAvailableException | RuntimeException e) {
+                Log.w(TAG, "Re-tap frame not usable", e);
+            }
+            if (snap == null) {
+                Log.i(TAG, "Tap during the recording ignored: no screw head under it");
+                return false;
+            }
+            Log.i(TAG, "Recording dropped for a new screw tap");
+            float[] zero = zeroWorld;
+            anchor.detach();
+            anchor = null;
+            archive.discard();
+            archive = null;
+            frameTimes = null;
+            sweep = null;
+            clearLock();
+            runOnUiThread(() -> scanEnded(null));
+            tapScrewMm = retapMm;
+            startLockSearch(frame, camera, x, y);
+            keepZeroWorld = zero;
+            return true;
+        }
+
         /** Lock position on screen and camera height, distance and pitch relative to it. */
         private Measure measure(Camera camera) {
             camera.getViewMatrix(viewMatrix, 0);
@@ -614,6 +684,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             Pose cameraPose = camera.getPose();
             double[] origin = ScanGuide.toDouble(cameraPose.getTranslation());
             double[] direction = {ray[3], ray[4], ray[5]};
+            keepZeroWorld = null;
             depthImages = 0;
             tapPixel = new float[]{x * width, y * height};
             tryLog = new JSONArray();
@@ -1070,7 +1141,12 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 // Yaw zero: the view at the screw tap (from the front); rotation only, its position drifts.
                 double[] tapForward = null;
                 Tap t = tap;
-                if (t != null) {
+                float[] keep = keepZeroWorld;
+                keepZeroWorld = null;
+                if (keep != null) {
+                    float[] k = anchor.getPose().inverse().rotateVector(keep);
+                    tapForward = new double[]{k[0], k[1], k[2]};
+                } else if (t != null) {
                     Pose worldToAnchor = anchor.getPose().inverse();
                     boolean anchored = t.anchor() != null && t.anchor().getTrackingState() == TrackingState.TRACKING;
                     Pose tapPose = worldToAnchor.compose(anchored ? t.anchor().getPose() : t.worldPose());
@@ -1078,6 +1154,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                     tapForward = new double[]{-z[0], -z[1], -z[2]};
                 }
                 float[] upInAnchor = anchor.getPose().inverse().rotateVector(new float[]{0, 1, 0});
+                zeroWorld = tapForward == null ? null : anchor.getPose().rotateVector(new float[]{
+                        (float) tapForward[0], (float) tapForward[1], (float) tapForward[2]});
                 storeTap();
                 frameTimes = measureFrames ? new FrameTimes() : null;
                 sweep = new SweepTracker(tapForward, new double[]{upInAnchor[0], upInAnchor[1], upInAnchor[2]});
