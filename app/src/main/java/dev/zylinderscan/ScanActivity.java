@@ -396,6 +396,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         private ScanArchive archive;
         private Anchor anchor;
         private SweepTracker sweep;
+        // The tapped screw re-measured from the recorded frames; moves the yellow dot once the rays agree.
+        private LockRefiner lockRefiner;
         private long startedAt;
         private long lastUiUpdate;
         private boolean pending;
@@ -633,6 +635,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             anchor = null;
             archive.discard();
             archive = null;
+            lockRefiner = null;
             frameTimes = null;
             sweep = null;
             clearLock();
@@ -649,6 +652,11 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             camera.getProjectionMatrix(projectionMatrix, 0, 0.05f, 10f);
             double[] vp = ScanGuide.multiply(ScanGuide.toDouble(projectionMatrix), ScanGuide.toDouble(viewMatrix));
             double[] lockPoint = ScanGuide.toDouble(lock.getPose().getTranslation());
+            LockRefiner refiner = lockRefiner;
+            if (refiner != null && anchor != null && refiner.moved()) {
+                double[] e = refiner.estimate();
+                lockPoint = ScanGuide.toDouble(anchor.getPose().transformPoint(new float[]{(float) e[0], (float) e[1], (float) e[2]}));
+            }
             Pose pose = camera.getPose();
             double[] position = ScanGuide.toDouble(pose.getTranslation());
             float[] z = pose.getZAxis();
@@ -1138,6 +1146,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 archive = new ScanArchive(history, screwDiameterMm);
                 float[] lockInAnchor = anchor.getPose().inverse().transformPoint(lock.getPose().getTranslation());
                 archive.setLock(lockInAnchor, lockMethod, lockWaitMs, lockTries, lockDepthImages, lockExtra);
+                lockRefiner = new LockRefiner(new double[]{lockInAnchor[0], lockInAnchor[1], lockInAnchor[2]}, true);
+                archive.setLockRefiner(lockRefiner);
                 // Yaw zero: the view at the screw tap (from the front); rotation only, its position drifts.
                 double[] tapForward = null;
                 Tap t = tap;
@@ -1180,6 +1190,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             clearLock();
             ScanArchive saving = archive;
             archive = null;
+            lockRefiner = null;
             if (frameTimes != null && frameTimes.count() > 0) {
                 Log.i(TAG, frameTimes.summary());
                 saving.setFrameTimes(frameTimesJson(frameTimes));

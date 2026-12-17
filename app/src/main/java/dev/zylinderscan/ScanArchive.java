@@ -57,6 +57,8 @@ final class ScanArchive {
     private final FrameBudget budget = new FrameBudget();
     private volatile JSONObject frameTimes;
     private volatile JSONObject lock;
+    // Re-measures the tapped screw from the saved frames (guidance only); null when there is no tap point.
+    private volatile LockRefiner lockRefiner;
     // The screw tap (set before the first frame, written at the end): scan.json screw_tap, tap/frame.json, tap/gray.png.
     private volatile JSONObject screwTap;
     private volatile JSONObject tapMeta;
@@ -131,6 +133,11 @@ final class ScanArchive {
             out.put("af_mode", md.getByte(ImageMetadata.CONTROL_AF_MODE)).put("af_state", md.getByte(ImageMetadata.CONTROL_AF_STATE));
         } catch (MetadataNotFoundException | JSONException | RuntimeException ignored) {
         }
+    }
+
+    /** Frames kept for the analysis also go to this refiner (set before the first frame). */
+    void setLockRefiner(LockRefiner refiner) {
+        lockRefiner = refiner;
     }
 
     void setLock(float[] pointInAnchor, String method, long waitMs, int tries, int depthImages, JSONObject extra) {
@@ -310,8 +317,11 @@ final class ScanArchive {
         if (!keepFrames) return false;
         try {
             byte[] gray = Arrays.copyOf(s.nv21, s.width * s.height);
-            analysisFrames.add(new ScanFrame(s.index, s.timestampNs, s.width, s.height, gray,
-                    s.focal[0], s.focal[1], s.principal[0], s.principal[1], s.rotation, s.translation, s.up));
+            ScanFrame frame = new ScanFrame(s.index, s.timestampNs, s.width, s.height, gray,
+                    s.focal[0], s.focal[1], s.principal[0], s.principal[1], s.rotation, s.translation, s.up);
+            analysisFrames.add(frame);
+            LockRefiner refiner = lockRefiner;
+            if (refiner != null) refiner.offer(frame);
             return true;
         } catch (OutOfMemoryError e) {
             keepFrames = false;
@@ -471,6 +481,15 @@ final class ScanArchive {
                             .put("frame_files", new JSONArray().put("gray.png").put("frame.json"))
                             .put("gray_frames", grayFrames)
                             .put("analysis_ms", analysisMs < 0 ? JSONObject.NULL : analysisMs);
+                    LockRefiner refiner = lockRefiner;
+                    if (refiner != null) {
+                        refiner.shutdown();
+                        try {
+                            if (lock != null) lock.put("refined", new JSONObject(refiner.summary()));
+                        } catch (JSONException | RuntimeException e) {
+                            Log.w(TAG, "Refined lock not stored", e);
+                        }
+                    }
                     if (lock != null) scan.put("lock", lock);
                     if (screwTap != null) scan.put("screw_tap", screwTap);
                     if (frameTimes != null) {
@@ -512,6 +531,8 @@ final class ScanArchive {
 
     /** Drops the capture: no analysis, no ZIP, no history entry (a new tap restarts the recording). */
     void discard() {
+        LockRefiner refiner = lockRefiner;
+        if (refiner != null) refiner.shutdown();
         writer.execute(() -> {
             try {
                 zip.close();
