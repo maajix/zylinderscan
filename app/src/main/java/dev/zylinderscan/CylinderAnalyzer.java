@@ -317,6 +317,38 @@ final class CylinderAnalyzer {
             }
         }
 
+        // A fitting ends at its outermost round edge. A second rim of the same size further out means the fit took its
+        // foot on the door: on a real door a stepped security rosette was fitted at its foot (16.6 mm from the screw),
+        // and its top edge 14 mm further out had rim contrast 1.8-2.1 (per-side or common axis). From 6 mm out, correct
+        // fits stay at or under 1.16 (that door's left rosette, the accepted rosettes of two demo-lock scans, all
+        // synthetic scenes); at 4 mm a correct fit's own chamfer reached 1.56. No value for such a side rather than one
+        // short by the step.
+        boolean[] stepped = new boolean[2];
+        for (int k = 0; k < 2; k++) {
+            if (plate[k]) continue;
+            double[] out = Geo.scale(axis, k == 0 ? -1 : 1);
+            List<ScanFrame> seen = new ArrayList<>();
+            for (ScanFrame f : frames) if (Geo.dot(out, Geo.sub(f.center(), faces[k].center())) > OUTER_RIM_VIEW_M) seen.add(f);
+            double best = 0;
+            int bestMm = 0;
+            for (int mm = OUTER_RIM_FROM_MM; mm <= OUTER_RIM_TO_MM; mm += 2) {
+                Circle3 c = new Circle3(Geo.add(faces[k].center(), Geo.scale(out, mm / 1000.0)), faces[k].normal(),
+                        faces[k].radius());
+                double contrast = rimContrast(c, seen);
+                if (contrast > best) {
+                    best = contrast;
+                    bestMm = mm;
+                }
+            }
+            diag.append(fmt(" | %s outerRim max=%.2f at +%dmm", k == 0 ? "left" : "right", best, bestMm));
+            stepped[k] = best >= OUTER_RIM_MIN_CONTRAST;
+        }
+        if (stepped[0] || stepped[1]) {
+            String where = stepped[0] && stepped[1] ? "Auf beiden Seiten" : stepped[0] ? "Links" : "Rechts";
+            return Measurement.failed(where + " hat der Beschlag eine Stufe oder Kappe: seine Außenfläche ist nicht sicher "
+                    + "erkannt. Diese Seite bitte von Hand messen.", diag.toString());
+        }
+
         // Reference screw: below the cylinder axis by the gate, and of all such screws the one whose ARCore-scale head
         // size is closest to the entered diameter (other faceplate screws may be smaller or larger).
         double axisB = Double.NaN, plateLo = -1e9, plateHi = 1e9;
@@ -413,6 +445,11 @@ final class CylinderAnalyzer {
     static final double SCALE_SCREW_MIN_RMS = 0.3;
     /** Both fittings sit on the parallel door faces. */
     static final double MAX_FACE_ANGLE_DEG = 3;
+    /** Outer rim check: rims of the face's size from 6 to 20 mm further out, seen from frames 2 cm or more outside. */
+    static final int OUTER_RIM_FROM_MM = 6;
+    static final int OUTER_RIM_TO_MM = 20;
+    static final double OUTER_RIM_VIEW_M = 0.02;
+    static final double OUTER_RIM_MIN_CONTRAST = 1.6;
 
     private static boolean gated(double axisB, double[] screwB) {
         for (double b : screwB) if (axisB - b >= AXIS_ABOVE_MIN && axisB - b <= AXIS_ABOVE_MAX) return true;
