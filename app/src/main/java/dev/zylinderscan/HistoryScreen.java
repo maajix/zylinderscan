@@ -51,6 +51,8 @@ final class HistoryScreen {
     private HistoryStore store;
     private ScanHistory.Entry pending;
     private int pendingIndex;
+    // The pending scan was taken out of the list (deleted there), not only off the result sheet.
+    private boolean pendingListed;
     private int generation;
 
     HistoryScreen(Activity activity, Listener listener) {
@@ -85,6 +87,7 @@ final class HistoryScreen {
     /** Shows the panel and reloads the list from storage. */
     void show() {
         panel.setVisibility(View.VISIBLE);
+        undo.setTranslationY(0);
         reload();
     }
 
@@ -152,6 +155,7 @@ final class HistoryScreen {
         pendingIndex = entries.indexOf(entry);
         if (pendingIndex < 0) return;
         pending = entry;
+        pendingListed = true;
         entries.remove(pendingIndex);
         undo.setVisibility(View.VISIBLE);
         render();
@@ -162,16 +166,44 @@ final class HistoryScreen {
     private void undoDelete() {
         handler.removeCallbacks(commitPending);
         undo.setVisibility(View.GONE);
+        undo.setTranslationY(0);
         if (pending == null) return;
+        if (!pendingListed) {
+            // Deleted from the result sheet: it was never in this list, a reload shows it again.
+            pending = null;
+            if (isShown()) reload();
+            return;
+        }
         entries.add(Math.min(pendingIndex, entries.size()), pending);
         pending = null;
         render();
+    }
+
+    /** Deletes the scan shown on the result sheet, with the same undo bar; undo keeps it in the history. */
+    void deleteShown(ScanHistory.Entry entry) {
+        commitPending();
+        pendingIndex = -1;
+        for (int i = 0; i < entries.size(); i++) {
+            if (entries.get(i).id().equals(entry.id())) {
+                pendingIndex = i;
+                break;
+            }
+        }
+        pendingListed = pendingIndex >= 0;
+        if (pendingListed) entries.remove(pendingIndex);
+        pending = entry;
+        undo.setTranslationY(0);
+        undo.setVisibility(View.VISIBLE);
+        if (isShown()) render();
+        handler.removeCallbacks(commitPending);
+        handler.postDelayed(commitPending, UNDO_MS);
     }
 
     /** Removes a deleted scan from storage now; also called when the app goes to the background. */
     void commitPending() {
         handler.removeCallbacks(commitPending);
         undo.setVisibility(View.GONE);
+        undo.setTranslationY(0);
         if (pending == null) return;
         ScanHistory.Entry entry = pending;
         HistoryStore target = store;

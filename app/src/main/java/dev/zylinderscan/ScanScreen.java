@@ -242,6 +242,7 @@ final class ScanScreen {
             }
         });
         find(R.id.new_scan).setOnClickListener(view -> listener.onNewScan());
+        find(R.id.sheet_delete).setOnClickListener(view -> deleteShownEntry());
         find(R.id.share).setOnClickListener(view -> listener.onShare(
                 entry == null || history.store() == null ? null : history.store().shareUri(entry)));
         control.setOnClickListener(view -> openControlImage());
@@ -483,6 +484,39 @@ final class ScanScreen {
         // New values in cells of the same width: the table layout does not change, so fit again here.
         if (tableFit != null) sheetScroll.post(tableFit);
         sheetScroll.scrollTo(0, 0);
+    }
+
+    /** Trash on the result sheet: the scan goes as in the history (undo bar), then a new scan or back to the list. */
+    private void deleteShownEntry() {
+        ScanHistory.Entry e = entry;
+        if (mode != Mode.RESULT || e == null) return;
+        boolean backToList = fromHistory;
+        history.deleteShown(e);
+        if (backToList) {
+            showHistory();
+        } else {
+            listener.onNewScan();
+            // The undo bar sits at the bottom, over shutter and buttons: lift it above the camera controls.
+            View bar = find(R.id.undo);
+            bar.post(() -> liftAbove(bar, controls, guide));
+        }
+    }
+
+    private void liftAbove(View bar, View... below) {
+        if (bar.getVisibility() != View.VISIBLE) return;
+        int[] at = new int[2];
+        bar.getLocationInWindow(at);
+        int left = at[0], right = at[0] + bar.getWidth(), bottom = at[1] + bar.getHeight();
+        float lift = 0;
+        for (View v : below) {
+            if (v.getVisibility() != View.VISIBLE) continue;
+            int[] o = new int[2];
+            v.getLocationInWindow(o);
+            boolean overlapsX = left < o[0] + v.getWidth() && o[0] < right;
+            int limit = o[1] - dp(12);
+            if (overlapsX && bottom - lift > limit) lift = bottom - limit;
+        }
+        bar.setTranslationY(-lift);
     }
 
     /** Left and right stay in place; "Seiten tauschen" only moves the Innen/Außen badges. */

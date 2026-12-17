@@ -103,6 +103,7 @@
     <string name="history_clear_message">Alle gespeicherten Scans (%1$s) werden endgültig gelöscht. Das lässt sich nicht rückgängig machen.</string>
     <string name="history_clear_confirm">Löschen</string>
     <string name="history_deleted">Scan gelöscht</string>
+    <string name="result_delete_description">Scan löschen</string>
     <string name="history_undo">Rückgängig</string>
     <string name="history_delete_description">Scan vom %1$s löschen</string>
     <string name="history_values">L %1$s · R %2$s mm</string>
