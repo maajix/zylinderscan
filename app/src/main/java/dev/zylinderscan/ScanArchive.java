@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.media.Image;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 import com.google.ar.core.CameraIntrinsics;
 import com.google.ar.core.Coordinates2d;
@@ -71,6 +72,8 @@ final class ScanArchive {
     private double grayTotalMs;
     // Set from the UI thread when the user cancels; the running analysis itself cannot be interrupted.
     private volatile boolean analysisCancelled;
+    // Writer thread: wall time of the analysis, -1 when it did not run (analysis.json and scan.json analysis_ms).
+    private long analysisMs = -1;
     // Writer thread only.
     private final List<ScanFrame> analysisFrames = new ArrayList<>();
     private final Buffer encoded = new Buffer(2 << 20);
@@ -466,7 +469,8 @@ final class ScanArchive {
                             .put("image_height", imageHeight == 0 ? JSONObject.NULL : imageHeight)
                             .put("frames", frames).put("depth_frames", 0).put("complete", complete)
                             .put("frame_files", new JSONArray().put("gray.png").put("frame.json"))
-                            .put("gray_frames", grayFrames);
+                            .put("gray_frames", grayFrames)
+                            .put("analysis_ms", analysisMs < 0 ? JSONObject.NULL : analysisMs);
                     if (lock != null) scan.put("lock", lock);
                     if (screwTap != null) scan.put("screw_tap", screwTap);
                     if (frameTimes != null) {
@@ -513,7 +517,10 @@ final class ScanArchive {
 
     private CylinderAnalyzer.Measurement analyze() {
         try {
+            long start = SystemClock.elapsedRealtime();
             CylinderAnalyzer.Measurement measurement = CylinderAnalyzer.analyze(analysisFrames, diameterMm);
+            analysisMs = SystemClock.elapsedRealtime() - start;
+            Log.i(TAG, "Analysis took " + analysisMs + " ms for " + analysisFrames.size() + " frames");
             if (measurement != null) return measurement;
             return CylinderAnalyzer.Measurement.failed("Auswertung fehlgeschlagen.", "analyzer returned null");
         } catch (RuntimeException | OutOfMemoryError | StackOverflowError e) {
@@ -536,6 +543,7 @@ final class ScanArchive {
                     .put("circles", new JSONObject().put("screw", circle(m.screw()))
                             .put("leftFace", circle(m.leftFace())).put("rightFace", circle(m.rightFace())))
                     .put("overviewFrame", overview)
+                    .put("analysis_ms", analysisMs < 0 ? JSONObject.NULL : analysisMs)
                     .put("diagnostics", m.diagnostics() == null ? JSONObject.NULL : m.diagnostics());
         } catch (JSONException e) {
             Log.e(TAG, "analysis.json could not be built", e);

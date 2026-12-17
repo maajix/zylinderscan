@@ -5,7 +5,6 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.hardware.display.DisplayManager;
@@ -103,7 +102,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         surface.setEGLContextClientVersion(2);
         surface.setPreserveEGLContextOnPause(true);
         surface.setRenderer(renderer);
-        measureFrames = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        // Frame, writer and analysis times go into scan.json in every build: they located a 36 s wait.
+        measureFrames = true;
         history = new ScanHistory(this);
         if (DemoScan.requested(this)) {
             demo = new DemoScan(this, screen);

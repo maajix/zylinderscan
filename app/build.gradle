@@ -10,8 +10,18 @@ android {
         applicationId 'dev.zylinderscan'
         minSdk 29
         targetSdk 35
-        versionCode 14
-        versionName '0.2-b14'
+        versionCode 15
+        versionName '0.2-b15'
+    }
+
+    buildTypes {
+        // The test APK: not debuggable, so ART compiles the analyzer fully (a scan took about 36 s to analyse in
+        // the debuggable b14, the same analysis about 7x faster non-debuggable on the emulator). Signed with the
+        // debug key so it installs over the earlier debug APKs.
+        release {
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+        }
     }
 
     compileOptions {

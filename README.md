@@ -7,9 +7,11 @@ Android-App, die aus einem ARCore-Schwenk um die Kante einer geöffneten Tür di
 Projekt in Android Studio öffnen und mit JDK 17 und Android SDK 35 synchronisieren. Alternativ mit Gradle im Projektordner bauen.
 
 ```sh
-./gradlew :app:assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:assembleRelease
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
+
+Seit 0.2-b15 ist die Test-APK der Release-Build (nicht debuggable, mit dem Debug-Schlüssel signiert, installiert sich also über ältere Debug-APKs). Grund: Eine echte Auswertung (61 Bilder) brauchte in der debuggable b14 auf dem Pixel 7a etwa 36 s; im Emulator rechnete dieselbe Auswertung debuggable 86–110 s, nicht debuggable 6,5–7,6 s, mit gleichem Ergebnis. `assembleDebug` bleibt für den Demo-Modus.
 
 ## Messung
 
@@ -37,7 +39,7 @@ Zustände: `preparing`, `ready`, `editing`, `help`, `recording`, `fast`, `more`,
 
 ## Datenformat (Version 2)
 
-`scan.json` enthält `version` (2), Gerätebezeichnung, `screw_head_diameter_mm`, `depth_enabled` (immer `false`, `depth_frames` 0), Bildgröße (`image_width`, `image_height`), Bildanzahl, `complete`, `frame_files`, `gray_frames`, `lock` und `screw_tap`. `complete` zeigt, ob der Schwenk vollständig war und ausgewertet wurde. `lock` enthält den angetippten Punkt (seit 0.2-b12 die Schraube, davor das Schloss) in Ankerkoordinaten (`point_in_anchor_m`) , `method` (`depth`, `depth_image`, `plane`, `feature_point`, `point_cloud` oder `assumed`), die Suchdauer `wait_ms`, die Versuche `tries` (Bilder) und `depth_images` (Bilder mit Tiefenbild während der Suche). `screw_tap` (seit 0.2-b12) beschreibt den Schraubentipp: `view_tap` (Bildschirm, 0–1), `image_tap_px` (Tippbild), `snap` (`u`, `v`, `r_px`, `coverage` des gefundenen Kopfs oder `null`), `snap_window_px`, `snap_ms`, `pose` (`tap_anchor` oder `raw`), `raw_camera_to_anchor_translation_m`/`raw_camera_to_anchor_rotation_xyzw` (Kamerapose aus der Weltpose beim Tippen) und `ms_before_start`. Das Tippbild selbst liegt in `tap/gray.png` und `tap/frame.json` (Format wie unten; die Pose folgt einem ARCore-Anker an der Tippkamera). Debug-Builds schreiben zusätzlich `debug_frame_times_ms` (p50/p95 je Messgröße, `writer_busy_skips`, `gray_png_total`). Ein Scan enthält höchstens 64 Bilder. Für jedes Bild enthält `frames/<n>/` folgende Dateien.
+`scan.json` enthält `version` (2), Gerätebezeichnung, `screw_head_diameter_mm`, `depth_enabled` (immer `false`, `depth_frames` 0), Bildgröße (`image_width`, `image_height`), Bildanzahl, `complete`, `frame_files`, `gray_frames`, `lock` und `screw_tap`. `complete` zeigt, ob der Schwenk vollständig war und ausgewertet wurde. `lock` enthält den angetippten Punkt (seit 0.2-b12 die Schraube, davor das Schloss) in Ankerkoordinaten (`point_in_anchor_m`) , `method` (`depth`, `depth_image`, `plane`, `feature_point`, `point_cloud` oder `assumed`), die Suchdauer `wait_ms`, die Versuche `tries` (Bilder) und `depth_images` (Bilder mit Tiefenbild während der Suche). `screw_tap` (seit 0.2-b12) beschreibt den Schraubentipp: `view_tap` (Bildschirm, 0–1), `image_tap_px` (Tippbild), `snap` (`u`, `v`, `r_px`, `coverage` des gefundenen Kopfs oder `null`), `snap_window_px`, `snap_ms`, `pose` (`tap_anchor` oder `raw`), `raw_camera_to_anchor_translation_m`/`raw_camera_to_anchor_rotation_xyzw` (Kamerapose aus der Weltpose beim Tippen) und `ms_before_start`. Das Tippbild selbst liegt in `tap/gray.png` und `tap/frame.json` (Format wie unten; die Pose folgt einem ARCore-Anker an der Tippkamera). `analysis_ms` (seit 0.2-b15, auch in `analysis.json`) ist die Rechenzeit der Auswertung, `null` ohne Auswertung. Seit 0.2-b15 schreibt jeder Build zusätzlich `debug_frame_times_ms` (p50/p95 je Messgröße, `writer_busy_skips`, `gray_png_total`). Ein Scan enthält höchstens 64 Bilder. Für jedes Bild enthält `frames/<n>/` folgende Dateien.
 
 - `gray.png` (seit 0.2-b4) speichert die Helligkeit (Y-Ebene) des Kamerabilds in nativer Orientierung verlustfrei als 8-Bit-Graustufen-PNG (seit 0.2-b12 mit Paeth-Filter und reiner Huffman-Kodierung, etwa 0,4–0,7 MB je Bild bei 1920×1080, je nach Motiv). Die Auswertung nutzt diese Pixel; die PNGs entstehen nach der Aufnahme parallel zur Auswertung. Bilder, die die Auswertung aus Speichermangel nicht behält, bekommen ihr `gray.png` sofort bei der Aufnahme.
 - `color.jpg` gibt es nur in Scans bis 0.2-b11 (Farbbild, von der App nie gelesen). Scans vor 0.2-b4 ohne `gray.png` werden aus `color.jpg` gelesen.
