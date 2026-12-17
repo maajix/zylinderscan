@@ -17,7 +17,9 @@
             android:authorities="dev.zylinderscan.scans"
             android:exported="false"
             android:grantUriPermissions="true" />
-        <activity android:name=".ScanActivity" android:exported="true" android:screenOrientation="portrait">
+        <!-- Any direction: the frames are the same; orientation changes keep the ARCore session and a running scan. -->
+        <activity android:name=".ScanActivity" android:exported="true" android:screenOrientation="fullSensor"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

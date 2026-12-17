@@ -67,9 +67,15 @@ final class ScanScreen {
     }
 
     /** Swing state for the UI, built on the GL thread from SweepTracker and the frame count. */
-    record Sweep(float progress, float position, int step, int frames, boolean tooFast, boolean needMoreFrames) {}
+    /**
+     * progress: both sides together 0..1; left, right: each side 0..1; position: camera on the arc (0 left target,
+     * 0.5 front, 1 right target); next: side to swing to, -1 left, +1 right, 0 none.
+     */
+    record Sweep(float progress, float left, float right, float position, int next, int frames, boolean tooFast,
+            boolean needMoreFrames) {}
 
-    static final int MIN_FRAMES = 40;
+    /** Frames for an analysis: one per 2 degrees of yaw, both sides to 50 degrees give up to 50. */
+    static final int MIN_FRAMES = 30;
 
     private enum Mode { PREPARING, READY, STARTING, RECORDING, ANALYSING, RESULT, HISTORY }
 
@@ -139,6 +145,11 @@ final class ScanScreen {
     private int lastFrames = -1;
     private int lastGuidePercent = -1;
     private double screwMm = 9.2;
+
+    /** The entered screw head diameter (mm). */
+    double screwMm() {
+        return screwMm;
+    }
     private boolean innerLeft = true;
     private double leftMm;
     private double rightMm;
@@ -291,7 +302,11 @@ final class ScanScreen {
                 + res.getDimensionPixelSize(R.dimen.stack_gap);
         margins(pill, left + dp(16), top + res.getDimensionPixelSize(R.dimen.pill_top_gap), right + dp(16), 0);
         margins(controls, left, 0, right, controlsBottom);
-        margins(guide, 0, 0, 0, guideBottom);
+        // Landscape: the top view moves to the lower left corner, so the ring in the middle stays free.
+        boolean landscape = res.getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        FrameLayout.LayoutParams guideParams = (FrameLayout.LayoutParams) guide.getLayoutParams();
+        guideParams.gravity = Gravity.BOTTOM | (landscape ? Gravity.START : Gravity.CENTER_HORIZONTAL);
+        margins(guide, landscape ? left + dp(12) : 0, 0, 0, guideBottom);
         margins(message, left + dp(24), 0, right + dp(24), guideBottom + res.getDimensionPixelSize(R.dimen.guide_height) + dp(12));
         margins(cancel, 0, 0, 0, controlsBottom + dp(8));
         margins(analysis, left + dp(24), top + res.getDimensionPixelSize(R.dimen.sheet_top_gap), right + dp(24), controlsBottom + dp(72));
@@ -375,10 +390,9 @@ final class ScanScreen {
             shutter.setEnabled(true);
             shutter.setContentDescription(str(R.string.action_stop));
         }
-        int step = Math.min(2, s.step());
-        // Exactly one hint: the guide decides, including the swing hints (too fast, more frames).
+        // Exactly one hint: the guide decides, including the swing hints (side to go, too fast, more frames).
         setGuidePill(g, true, Math.max(0, MIN_FRAMES - s.frames()));
-        guide.showSweep(s.progress(), s.position(), s.progress() >= 1 ? 3 : step);
+        guide.showSweep(s.left(), s.right(), s.position(), s.next());
         shutter.showRecording(s.progress());
         int percent = Math.round(s.progress() * 10) * 10;
         if (percent != lastGuidePercent) {
@@ -604,6 +618,10 @@ final class ScanScreen {
                 case DOWN -> R.drawable.ic_hint_down;
             }, str(R.string.hint_center), null);
             case TOO_FAST -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_slow, str(R.string.pill_too_fast), null);
+            case GO_LEFT -> setHintPill(LOOK_GREEN, R.drawable.ic_hint_left, str(R.string.hint_go_left),
+                    str(R.string.hint_go_left_detail));
+            case GO_RIGHT -> setHintPill(LOOK_GREEN, R.drawable.ic_hint_right, str(R.string.hint_go_right),
+                    str(R.string.hint_go_right_detail));
             case MORE_FRAMES -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_back, str(R.string.pill_more_frames),
                     activity.getString(R.string.pill_more_frames_hint, framesMissing));
             case OK -> setHintPill(LOOK_GREEN, R.drawable.ic_hint_ok, str(R.string.hint_ok),

@@ -11,15 +11,15 @@
     <string name="pill_step">%1$d/3 %2$s</string>
     <string name="pill_step_hint">langsam schwenken</string>
     <string name="pill_too_fast">Langsamer schwenken</string>
-    <string name="pill_more_frames">Langsam zurückschwenken</string>
+    <string name="pill_more_frames">Noch einmal langsam hin und her</string>
     <string name="pill_more_frames_hint">noch %1$d Bilder</string>
     <string name="pill_analysing">Analyse</string>
     <string name="hint_tap">Tippe auf die Schraube unter dem Riegel</string>
     <string name="hint_tap_detail">von vorn, aus ca. %1$d cm</string>
     <string name="hint_search">Handy leicht bewegen</string>
     <string name="hint_search_detail">Schraube wird vermessen</string>
-    <string name="hint_lower">Etwas tiefer</string>
-    <string name="hint_higher">Etwas höher</string>
+    <string name="hint_lower">Handy tiefer, auf Schlosshöhe</string>
+    <string name="hint_higher">Handy höher, auf Schlosshöhe</string>
     <string name="hint_lower_cm">Noch %1$d cm tiefer</string>
     <string name="hint_higher_cm">Noch %1$d cm höher</string>
     <string name="hint_closer">Näher ran</string>
@@ -28,7 +28,11 @@
     <string name="hint_center">Schraube in die Mitte</string>
     <string name="hint_ok">Gut so</string>
     <string name="hint_ok_recording">langsam weiter</string>
-    <string name="hint_ok_aiming">links beginnen, dann starten</string>
+    <string name="hint_ok_aiming">jetzt Auslöser tippen</string>
+    <string name="hint_go_left">Langsam nach links herum</string>
+    <string name="hint_go_left_detail">bis du die linke Rosette fast von vorn siehst</string>
+    <string name="hint_go_right">Jetzt nach rechts herum</string>
+    <string name="hint_go_right_detail">über die Schraube, bis du die rechte Rosette fast von vorn siehst</string>
     <string name="aim_description">Schraube festlegen: auf die Stulpschraube direkt unter dem Riegel tippen. Doppeltippen legt die Bildmitte fest.</string>
     <string name="pill_saving">Wird gespeichert …</string>
     <string name="pill_done">Fertig</string>
@@ -43,7 +47,7 @@
     <string name="guide_camera_starting">Kamera wird gestartet …</string>
     <string name="guide_prepare">Handy 25–35 cm vor die Türkante halten.</string>
     <string name="guide_description">Draufsicht: Kameraweg um die Türkante, %1$d Prozent geschafft</string>
-    <string name="guide_description_ready">Draufsicht: links beginnen und über den Stulp bis zur rechten Rosette schwenken</string>
+    <string name="guide_description_ready">Draufsicht: von vorn starten, dann nach links und nach rechts um die Türkante schwenken</string>
 
     <string name="action_start">Scan starten</string>
     <string name="action_stop">Aufnahme stoppen</string>
@@ -59,7 +63,7 @@
     <string name="counter_description">%1$d von %2$d Bildern</string>
 
     <string name="help_title">So wird gescannt</string>
-    <string name="help_text">1. Von vorn auf den Stulp schauen und im Bild auf die Schraube direkt unter dem Riegel tippen. Erst danach lässt sich der Scan starten.\n2. Nach links gehen, bis die linke Rosette im Bild ist.\n3. Auslöser tippen und langsam um die Türkante schwenken: über den Stulp mit der Schraube bis zur rechten Rosette. Den Punkt im Ring halten und dem Hinweis oben folgen.\n4. Die Draufsicht unten füllt sich mit dem Schwenk. Die Aufnahme endet von selbst.\n\nAbstand 25–35 cm, Schraubenkopf und Rosetten gut ausgeleuchtet.</string>
+    <string name="help_text">1. Von vorn auf den Stulp schauen und im Bild auf die Schraube direkt unter dem Riegel tippen.\n2. Handy auf Schlosshöhe halten, etwa 30 cm entfernt. Hoch- oder Querformat ist egal.\n3. Auslöser tippen und dem grünen Hinweis oben folgen: langsam nach links um die Türkante, bis du die linke Rosette fast von vorn siehst. Dann zurück über die Schraube nach rechts, bis du die rechte Rosette fast von vorn siehst. Den Punkt dabei im Ring halten.\n4. Die Draufsicht unten zeigt, welche Seite noch fehlt. Die Aufnahme endet von selbst.\n\nSchraubenkopf und Rosetten gut ausgeleuchtet.</string>
 
     <string name="screw_chip">⌀ %1$s mm</string>
     <string name="screw_chip_description">Schraubenkopf %1$s Millimeter, ändern</string>
@@ -115,6 +119,9 @@
     <string name="result_no_values">Die Auswertung ergab keine gültigen Werte.</string>
     <string name="result_stopped">Aufnahme gestoppt. Teilscan ohne Messung gespeichert.</string>
     <string name="result_incomplete">Schwenk nicht vollständig. Teilscan ohne Messung gespeichert.</string>
+    <string name="result_missing_left">Linke Seite fehlt: nicht weit genug nach links geschwenkt. Teilscan ohne Messung gespeichert.</string>
+    <string name="result_missing_right">Rechte Seite fehlt: nicht weit genug nach rechts geschwenkt. Teilscan ohne Messung gespeichert.</string>
+    <string name="result_missing_both">Schwenk zu kurz: nach links und nach rechts je bis zur Rosette schwenken. Teilscan ohne Messung gespeichert.</string>
 
     <string name="error_busy">Die letzte Auswertung läuft noch. Gleich erneut versuchen.</string>
     <string name="error_not_saved">Kein Scan gespeichert. Prüfe Speicher und Tracking und starte erneut.</string>

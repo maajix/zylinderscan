@@ -74,15 +74,17 @@ final class DemoScan {
             // Dialogs need the window to be attached.
             case "editing" -> handler.postDelayed(screen::openScrewEditor, 800);
             case "help" -> handler.postDelayed(screen::showHelp, 800);
-            case "recording" -> recording(new ScanScreen.Sweep(0.55f, 0.58f, 1, 22, false, false), ScanGuide.Hint.OK,
-                    0, 0, 1);
-            case "fast" -> recording(new ScanScreen.Sweep(0.3f, 0.36f, 0, 9, true, false), ScanGuide.Hint.TOO_FAST,
+            case "recording", "guide-left" -> recording(new ScanScreen.Sweep(0.3f, 0.6f, 0, 0.2f, -1, 15, false, false),
+                    ScanGuide.Hint.GO_LEFT, 0, 0, 1);
+            case "guide-right" -> recording(new ScanScreen.Sweep(0.7f, 1, 0.4f, 0.7f, 1, 34, false, false),
+                    ScanGuide.Hint.GO_RIGHT, 0, 0, 1);
+            case "fast" -> recording(new ScanScreen.Sweep(0.2f, 0.4f, 0, 0.3f, -1, 9, true, false), ScanGuide.Hint.TOO_FAST,
                     0.05f, 0.03f, 1);
-            case "more" -> recording(new ScanScreen.Sweep(1, 0.94f, 2, 31, false, true), ScanGuide.Hint.MORE_FRAMES,
+            case "more" -> recording(new ScanScreen.Sweep(1, 1, 1, 0.97f, 0, 26, false, true), ScanGuide.Hint.MORE_FRAMES,
                     -0.04f, 0, 1);
             // The five states of mock m12: tap, too high, too far, fits, lock leaving the picture.
             case "guide-tap" -> screen.showIdle(null);
-            case "guide-high" -> recording(new ScanScreen.Sweep(0.4f, 0.42f, 1, 16, false, false), ScanGuide.Hint.LOWER,
+            case "guide-high" -> recording(new ScanScreen.Sweep(0.2f, 0.4f, 0, 0.3f, -1, 10, false, false), ScanGuide.Hint.LOWER,
                     0, -0.23f, 1);
             // Tapped without a measured point: the search, and its fallback with the dashed (estimated) ring.
             case "guide-search" -> {
@@ -94,11 +96,13 @@ final class DemoScan {
                 screen.aim().show(new AimView.State(true, true, 0.04f, 0.06f, Float.NaN, ScanGuide.Hint.OK));
                 screen.showAim(new ScanScreen.Guide(ScanGuide.Hint.OK, 0, ScanGuide.Side.LEFT, 0));
             }
-            case "guide-far" -> recording(new ScanScreen.Sweep(0.45f, 0.47f, 1, 18, false, false), ScanGuide.Hint.CLOSER,
+            case "guide-far" -> recording(new ScanScreen.Sweep(0.25f, 0.5f, 0, 0.25f, -1, 12, false, false), ScanGuide.Hint.CLOSER,
                     0, 0, TARGET_CM / 42f);
-            case "guide-ok" -> recording(new ScanScreen.Sweep(0.55f, 0.58f, 1, 22, false, false), ScanGuide.Hint.OK,
-                    0, 0, 1);
-            case "guide-edge" -> recording(new ScanScreen.Sweep(0.62f, 0.64f, 1, 25, false, false), ScanGuide.Hint.CENTER,
+            case "guide-ok" -> {
+                screen.showIdle(null);
+                aimTap();
+            }
+            case "guide-edge" -> recording(new ScanScreen.Sweep(0.6f, 1, 0.2f, 0.6f, 1, 30, false, false), ScanGuide.Hint.CENTER,
                     -1.35f, 0.02f, 1);
             case "analysing" -> screen.showAnalysing(DEMO_FRAMES);
             case "result" -> showResult(true);
@@ -137,8 +141,13 @@ final class DemoScan {
         long elapsed = SystemClock.elapsedRealtime() - startedAt;
         float progress = Math.min(1, elapsed / (float) DEMO_SWEEP_MS);
         if (progress < 1) {
-            recording(new ScanScreen.Sweep(progress, progress, Math.min(2, (int) (progress * 3)),
-                    Math.round(DEMO_FRAMES * progress), false, false), ScanGuide.Hint.OK, 0, 0, 1);
+            // A third of the time to the left, then over the front to the right.
+            float left = Math.min(1, progress * 3), right = Math.max(0, progress * 1.5f - 0.5f);
+            float position = progress < 1 / 3f ? 0.5f - 0.5f * left : 0.5f * (progress - 1 / 3f) * 3;
+            int next = left < 1 ? -1 : 1;
+            recording(new ScanScreen.Sweep(0.5f * (left + right), left, right, position, next,
+                    Math.round(DEMO_FRAMES * progress), false, false),
+                    next < 0 ? ScanGuide.Hint.GO_LEFT : ScanGuide.Hint.GO_RIGHT, 0, 0, 1);
             handler.postDelayed(this::tick, 66);
             return;
         }

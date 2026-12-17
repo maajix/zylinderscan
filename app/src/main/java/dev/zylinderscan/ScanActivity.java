@@ -4,8 +4,11 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.hardware.display.DisplayManager;
 import android.media.Image;
 import android.net.Uri;
 import android.opengl.GLES20;
@@ -52,10 +55,11 @@ import org.json.JSONObject;
 import javax.microedition.khronos.opengles.GL10;
 
 public final class ScanActivity extends Activity implements ScanScreen.Listener {
-    /** Hard limit of one capture; it normally ends earlier, when the swing is complete. */
-    static final long MAX_CAPTURE_MS = 15_000;
-    /** At the time limit a swing of at least this share is still analysed. */
-    private static final double ANALYSE_AT_LIMIT = 0.85;
+    /**
+     * Hard limit of one capture; it normally ends earlier, when both sides are done. Time for both at a calm pace
+     * (25 deg/s is too fast): left, back over the front, right.
+     */
+    static final long MAX_CAPTURE_MS = 45_000;
     private static final long UI_UPDATE_MS = 66;
     /** Depth and vertical planes help to place the lock; they run only while aiming, at most this long. */
     private static final long AIM_FEATURES_MS = 20_000;
@@ -112,7 +116,23 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
 
     @Override protected void onResume() {
         super.onResume();
+        // A 180° turn (landscape to reverse landscape) changes no configuration; only the display reports it.
+        getSystemService(DisplayManager.class).registerDisplayListener(displayListener, null);
+        rotation = getWindowManager().getDefaultDisplay().getRotation();
         if (demo == null) initializeCamera();
+    }
+
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) {}
+        @Override public void onDisplayRemoved(int id) {}
+        @Override public void onDisplayChanged(int id) {
+            rotation = getWindowManager().getDefaultDisplay().getRotation();
+        }
+    };
+
+    /** The screen keeps its direction while recording: a sweep tilts the phone, and a turning UI would only confuse. */
+    private void holdOrientation(boolean hold) {
+        setRequestedOrientation(hold ? ActivityInfo.SCREEN_ORIENTATION_LOCKED : ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
     }
 
     private void initializeCamera() {
@@ -195,7 +215,20 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         }
     }
 
+    /**
+     * The phone may be held in any direction (manifest: fullSensor, orientation changes handled here): the camera
+     * frames are the same, only the preview and the overlay turn. The activity, its ARCore session and a running
+     * capture stay.
+     */
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        rotation = getWindowManager().getDefaultDisplay().getRotation();
+        // Insets move with the bars; the guide card moves between bottom centre and bottom left.
+        getWindow().getDecorView().requestApplyInsets();
+    }
+
     @Override protected void onPause() {
+        getSystemService(DisplayManager.class).unregisterDisplayListener(displayListener);
         if (running) {
             surface.queueEvent(renderer::pause);
             surface.onPause();
@@ -235,6 +268,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             return;
         }
         scanning = true;
+        holdOrientation(true);
         screen.showStarting();
         surface.queueEvent(() -> renderer.requestScan(screwMm));
     }
@@ -245,7 +279,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             return;
         }
         if (!running || !tracking || scanning) return;
-        surface.queueEvent(() -> renderer.tap(x, y));
+        double mm = screen.screwMm();
+        surface.queueEvent(() -> renderer.tap(x, y, mm));
     }
 
     private void lockChanged(boolean set) {
@@ -272,6 +307,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         awaited = null;
         scanId++;
         scanning = false;
+        holdOrientation(false);
         screen.showIdle(null);
     }
 
@@ -296,12 +332,14 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
     private void scanEnded(String message) {
         if (isDestroyed()) return;
         scanning = false;
+        holdOrientation(false);
         screen.showIdle(message);
     }
 
     private void saving(ScanArchive archive, boolean complete, int frames) {
         pendingSaves++;
         awaited = archive;
+        holdOrientation(false);
         if (complete) screen.showAnalysing(frames);
         else screen.showSaving(frames);
     }
@@ -350,6 +388,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         private long lastUiUpdate;
         private boolean pending;
         private double screwDiameterMm;
+        /** Screw head diameter entered when the screw was tapped: its snapped size gives the lock distance. */
+        private double tapScrewMm;
         private boolean cameraFailed;
         // Scan guide: the tapped lock (its own anchor; the recording anchor stays the start pose).
         private Anchor lock;
@@ -478,7 +518,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 long now = SystemClock.elapsedRealtime();
                 if (lock != null && now - lastAimUpdate >= UI_UPDATE_MS) {
                     lastAimUpdate = now;
-                    ScanScreen.Guide g = guide(measure, false, false, false, now);
+                    ScanScreen.Guide g = guide(measure, false, false, false, 0, now);
                     runOnUiThread(() -> screen.showAim(g));
                 }
                 return;
@@ -502,14 +542,18 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             if (sweep.complete() && frames >= ScanScreen.MIN_FRAMES) {
                 finish(true, 0);
             } else if (now - startedAt >= MAX_CAPTURE_MS) {
-                if (sweep.progress() >= ANALYSE_AT_LIMIT) finish(true, 0);
-                else finish(false, R.string.result_incomplete);
+                // Analyse what is there when both sides are nearly done; else name the side that is missing.
+                boolean leftShort = sweep.left() < SweepTracker.ANALYSE_FRACTION;
+                boolean rightShort = sweep.right() < SweepTracker.ANALYSE_FRACTION;
+                if (sweep.enough()) finish(true, 0);
+                else finish(false, leftShort && rightShort ? R.string.result_missing_both
+                        : leftShort ? R.string.result_missing_left : R.string.result_missing_right);
             } else if (now - lastUiUpdate >= UI_UPDATE_MS) {
                 lastUiUpdate = now;
-                ScanScreen.Sweep state = new ScanScreen.Sweep((float) sweep.progress(), (float) sweep.position(),
-                        sweep.step(), frames, sweep.tooFast(frame.getTimestamp()),
-                        sweep.complete() && frames < ScanScreen.MIN_FRAMES);
-                ScanScreen.Guide g = guide(measure, true, state.tooFast(), state.needMoreFrames(), now);
+                ScanScreen.Sweep state = new ScanScreen.Sweep((float) sweep.progress(), (float) sweep.left(),
+                        (float) sweep.right(), (float) sweep.position(), sweep.next(), frames,
+                        sweep.tooFast(frame.getTimestamp()), sweep.complete() && frames < ScanScreen.MIN_FRAMES);
+                ScanScreen.Guide g = guide(measure, true, state.tooFast(), state.needMoreFrames(), state.next(), now);
                 runOnUiThread(() -> {
                     if (scanning) screen.showRecording(state, g);
                 });
@@ -520,7 +564,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             finish(false, R.string.result_stopped);
         }
 
-        private void tap(float x, float y) {
+        private void tap(float x, float y, double screwMm) {
+            tapScrewMm = screwMm;
             pendingTap = new float[]{x, y};
         }
 
@@ -540,11 +585,12 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         }
 
         /** The hint for the pill (with the 0.6 s hold); without a fresh measurement the last one counts. */
-        private ScanScreen.Guide guide(Measure measure, boolean recording, boolean tooFast, boolean needMore, long now) {
+        private ScanScreen.Guide guide(Measure measure, boolean recording, boolean tooFast, boolean needMore, int next,
+                long now) {
             Measure m = measure != null ? measure : lastMeasure;
             if (m == null) return shownGuide;
             ScanGuide.Hint hint = guide.update(new ScanGuide.Input(true, m.inFront, m.ndcX, m.ndcY, m.height,
-                    m.distance, lockDistanceKnown, m.pitchDeg, recording, tooFast, needMore), now);
+                    m.distance, lockDistanceKnown, m.pitchDeg, recording, tooFast, needMore, next), now);
             shownGuide = new ScanScreen.Guide(hint, (int) Math.round(m.distance * 100),
                     ScanGuide.side(m.inFront, m.ndcX, m.ndcY), guide.heightCm());
             return shownGuide;
@@ -571,6 +617,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             lockTriState = "no_tap_image";
             clearTap();
             ScanFrame ref = null;
+            ScrewFinder.Candidate snapped = null;
             try {
                 ref = lockFrame(frame, camera, refGray);
                 refGray = ref.gray;
@@ -590,6 +637,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 }
                 double snapMs = (SystemClock.elapsedRealtimeNanos() - snapStart) / 1e6;
                 if (snap != null) direction = ref.ray(snap.u(), snap.v());
+                snapped = snap;
                 tap = new Tap(ref, x, y, image, snap, snapMs, cameraPose, tapAnchor(cameraPose), activeSession,
                         SystemClock.elapsedRealtime());
                 Log.i(TAG, String.format(java.util.Locale.ROOT, "Screw tap %s in %.1f ms", snap == null ? "not snapped"
@@ -598,6 +646,16 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             search = new ScanGuide.LockSearch(new double[]{origin[0], origin[1], origin[2], direction[0], direction[1],
                     direction[2]}, SystemClock.elapsedRealtime());
             searchShown = false;
+            if (snapped != null) {
+                // The screw head of known size gives the distance at once: no waiting, height hints right away.
+                double cosine = Geo.dot(Geo.unit(direction), ref.forward());
+                double distance = ScanGuide.screwDistance(ref.fx, snapped.r(), tapScrewMm, cosine);
+                if (!Double.isNaN(distance)) {
+                    lockTriState = "screw_size";
+                    setLock(new ScanGuide.LockSearch.Lock(ScanGuide.along(search.ray, distance), "screw_size", 0, 1, true));
+                    return;
+                }
+            }
             if (ref != null) {
                 try {
                     LockTriangulator tri = new LockTriangulator(ref, search.ray, ScanGuide.MIN_ANCHOR_M,
@@ -1001,9 +1059,20 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 archive = new ScanArchive(history, screwDiameterMm);
                 float[] lockInAnchor = anchor.getPose().inverse().transformPoint(lock.getPose().getTranslation());
                 archive.setLock(lockInAnchor, lockMethod, lockWaitMs, lockTries, lockDepthImages, lockExtra);
+                // Yaw zero: the view at the screw tap (from the front); rotation only, its position drifts.
+                double[] tapForward = null;
+                Tap t = tap;
+                if (t != null) {
+                    Pose worldToAnchor = anchor.getPose().inverse();
+                    boolean anchored = t.anchor() != null && t.anchor().getTrackingState() == TrackingState.TRACKING;
+                    Pose tapPose = worldToAnchor.compose(anchored ? t.anchor().getPose() : t.worldPose());
+                    float[] z = tapPose.getZAxis();
+                    tapForward = new double[]{-z[0], -z[1], -z[2]};
+                }
+                float[] upInAnchor = anchor.getPose().inverse().rotateVector(new float[]{0, 1, 0});
                 storeTap();
                 frameTimes = measureFrames ? new FrameTimes() : null;
-                sweep = new SweepTracker();
+                sweep = new SweepTracker(tapForward, new double[]{upInAnchor[0], upInAnchor[1], upInAnchor[2]});
                 startedAt = SystemClock.elapsedRealtime();
                 lastUiUpdate = 0;
             } catch (IOException | RuntimeException e) {

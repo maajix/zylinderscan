@@ -16,7 +16,35 @@ public final class ScanGuideTest {
         depthCrossing();
         sides();
         geometry();
+        swing();
+        screwDistance();
         System.out.println("Scan guide checks passed.");
+    }
+
+    /** While recording the side to swing to comes after the corrections and before the frame count. */
+    private static void swing() {
+        Input left = new Input(true, true, 0, 0, 0, 0.30, true, 0, true, false, true, -1);
+        expect(Hint.GO_LEFT, ScanGuide.evaluate(left), "left next");
+        expect(Hint.GO_RIGHT, ScanGuide.evaluate(new Input(true, true, 0, 0, 0, 0.30, true, 0, true, false, false, 1)),
+                "right next");
+        expect(Hint.TOO_FAST, ScanGuide.evaluate(new Input(true, true, 0, 0, 0, 0.30, true, 0, true, true, false, 1)),
+                "too fast first");
+        expect(Hint.LOWER, ScanGuide.evaluate(new Input(true, true, 0, 0, 0, Double.NaN, false, -30, true, false, false, -1)),
+                "30 deg from above, estimated lock: lower");
+        expect(Hint.CENTER, ScanGuide.evaluate(new Input(true, true, 0.8, 0, 0, 0.30, true, 0, true, false, false, -1)),
+                "centre first");
+        expect(Hint.MORE_FRAMES, ScanGuide.evaluate(new Input(true, true, 0, 0, 0, 0.30, true, 0, true, false, true, 0)),
+                "both sides done, frames missing");
+        expect(Hint.OK, ScanGuide.evaluate(new Input(true, true, 0, 0, 0, 0.30, true, 0, false, false, false, -1)),
+                "aiming ignores the swing");
+    }
+
+    /** Distance from the snapped head: the real demo tap (r 30.7 px, fx 1316, 9.2 mm) gives 0.197 m. */
+    private static void screwDistance() {
+        near(0.1972, ScanGuide.screwDistance(1316, 30.7, 9.2, 1), 5e-4, "demo tap");
+        near(0.1972 / 0.9, ScanGuide.screwDistance(1316, 30.7, 9.2, 0.9), 5e-4, "off-axis tap");
+        check(Double.isNaN(ScanGuide.screwDistance(1316, 3, 9.2, 1)), "2 m is out of range");
+        check(Double.isNaN(ScanGuide.screwDistance(1316, 0, 9.2, 1)), "no radius");
     }
 
     /** Lock centred at 30 cm, camera level and at lock height; recording, nothing else wrong. */
@@ -319,6 +347,10 @@ public final class ScanGuideTest {
 
     private static void expect(Hint expected, Hint actual, String what) {
         if (expected != actual) throw new AssertionError(what + ": expected " + expected + ", got " + actual);
+    }
+
+    private static void check(boolean ok, String what) {
+        if (!ok) throw new AssertionError(what);
     }
 
     private static void near(double expected, double actual, double tolerance, String what) {

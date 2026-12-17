@@ -39,7 +39,11 @@ import org.json.JSONObject;
 final class ScanArchive {
     private static final String TAG = "ZylinderScan";
     private static final int MAX_FRAMES = 60;
-    private static final double MIN_TURN_DEG = 3;
+    /**
+     * One frame per yaw bin: swinging back over a range already filmed (left, back over the front, then right) adds
+     * no frames, so the budget lasts for both sides (+-50 degrees: up to 50 frames).
+     */
+    private static final double YAW_BIN_DEG = 2;
     private static final int THUMB_SIDE = 192;
     private static final long MIN_INTERVAL_NS = 150_000_000L;
 
@@ -56,7 +60,7 @@ final class ScanArchive {
     // Written on the GL thread, read by writer tasks submitted afterwards.
     private int queued;
     private int quarterTurns;
-    private double lastYawDeg;
+    private final java.util.Set<Integer> yawBins = new java.util.HashSet<>();
     private long lastFrameNs;
     private volatile JSONObject frameTimes;
     private volatile JSONObject lock;
@@ -184,7 +188,8 @@ final class ScanArchive {
     boolean collect(Frame frame, Pose cameraToAnchor, float[] gravityUp, double yawDeg) throws JSONException {
         long timestamp = frame.getTimestamp();
         if (queued >= MAX_FRAMES || timestamp == 0) return false;
-        if (queued > 0 && (timestamp - lastFrameNs < MIN_INTERVAL_NS || Math.abs(yawDeg - lastYawDeg) < MIN_TURN_DEG)) {
+        int bin = (int) Math.floor(yawDeg / YAW_BIN_DEG);
+        if (queued > 0 && (timestamp - lastFrameNs < MIN_INTERVAL_NS || yawBins.contains(bin))) {
             return false;
         }
         // Writer still busy with three frames: skip this one, the next frame is tried again.
@@ -198,7 +203,7 @@ final class ScanArchive {
             enqueueFrame(frame, cameraToAnchor, gravityUp, raw);
             enqueued = true;
             lastFrameNs = timestamp;
-            lastYawDeg = yawDeg;
+            yawBins.add(bin);
         } catch (NotYetAvailableException ignored) {
         } finally {
             if (!enqueued) free.add(raw);

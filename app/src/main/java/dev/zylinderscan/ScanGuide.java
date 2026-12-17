@@ -19,7 +19,9 @@ final class ScanGuide {
      * Whether a steep tilt alone gives "tiefer"/"höher" (without a height amount). Off: with the lock centred
      * the tilt equals the elevation, which the height tolerance already covers.
      */
-    static final boolean PITCH_RULE_ENABLED = false;
+    // On since b13: an assumed or size-estimated lock gave no height hint, and real scans were taken from 25 to 37
+    // degrees above the lock (the synthetic limit is about 29).
+    static final boolean PITCH_RULE_ENABLED = true;
     /** Height hints name the way to go, rounded to this step (cm). */
     static final int HEIGHT_STEP_CM = 5;
     static final double MIN_DISTANCE_M = 0.25;
@@ -45,8 +47,11 @@ final class ScanGuide {
     static final double MIN_ANCHOR_M = 0.08;
     static final double MAX_ANCHOR_M = 1.5;
 
-    /** SEARCH: tapped, waiting for a measured point on the tap ray (pill only, not from evaluate). */
-    enum Hint { TAP, SEARCH, CENTER, LOWER, HIGHER, CLOSER, FARTHER, TOO_FAST, MORE_FRAMES, OK }
+    /**
+     * SEARCH: tapped, waiting for a measured point on the tap ray (pill only, not from evaluate). GO_LEFT, GO_RIGHT:
+     * recording, swing on to that side.
+     */
+    enum Hint { TAP, SEARCH, CENTER, LOWER, HIGHER, CLOSER, FARTHER, TOO_FAST, GO_LEFT, GO_RIGHT, MORE_FRAMES, OK }
 
     /** Where the lock is, seen from the middle of the picture: the way to turn the phone. */
     enum Side { LEFT, RIGHT, UP, DOWN }
@@ -64,7 +69,15 @@ final class ScanGuide {
      * above (positive) or below the horizon. distanceKnown: false for the assumed fallback anchor.
      */
     record Input(boolean anchored, boolean inFront, double ndcX, double ndcY, double heightM, double distanceM,
-            boolean distanceKnown, double pitchDeg, boolean recording, boolean tooFast, boolean needMoreFrames) {
+            boolean distanceKnown, double pitchDeg, boolean recording, boolean tooFast, boolean needMoreFrames,
+            int sweepNext) {
+        /** sweepNext 0: no side left to swing to. */
+        Input(boolean anchored, boolean inFront, double ndcX, double ndcY, double heightM, double distanceM,
+                boolean distanceKnown, double pitchDeg, boolean recording, boolean tooFast, boolean needMoreFrames) {
+            this(anchored, inFront, ndcX, ndcY, heightM, distanceM, distanceKnown, pitchDeg, recording, tooFast,
+                    needMoreFrames, 0);
+        }
+
         static Input unanchored() {
             return new Input(false, false, 0, 0, 0, Double.NaN, false, 0, false, false, false);
         }
@@ -92,6 +105,8 @@ final class ScanGuide {
             if (in.distanceM() < MIN_DISTANCE_M) return Hint.FARTHER;
         }
         if (in.recording() && in.tooFast()) return Hint.TOO_FAST;
+        if (in.recording() && in.sweepNext() < 0) return Hint.GO_LEFT;
+        if (in.recording() && in.sweepNext() > 0) return Hint.GO_RIGHT;
         if (in.recording() && in.needMoreFrames()) return Hint.MORE_FRAMES;
         return Hint.OK;
     }
@@ -251,6 +266,18 @@ final class ScanGuide {
     }
 
     /** Point at distance t along a ray from ray(). */
+    /**
+     * Distance along the tap ray to a screw head of screwMm diameter that shows radiusPx in a frame of focal length
+     * fxPx; cosine: between the ray and the optical axis. NaN outside MIN_ANCHOR_M..MAX_ANCHOR_M. The snapped head
+     * gives the distance at once (real scan: 0.191 m against 0.180 m solved from two screws), where triangulating
+     * the tap patch on a plain door found no match in 183 tries.
+     */
+    static double screwDistance(double fxPx, double radiusPx, double screwMm, double cosine) {
+        if (!(radiusPx > 0) || !(screwMm > 0) || !(cosine > 0.5)) return Double.NaN;
+        double d = fxPx * screwMm / 2000 / radiusPx / cosine;
+        return d >= MIN_ANCHOR_M && d <= MAX_ANCHOR_M ? d : Double.NaN;
+    }
+
     static double[] along(double[] ray, double t) {
         return new double[]{ray[0] + ray[3] * t, ray[1] + ray[4] * t, ray[2] + ray[5] * t};
     }
