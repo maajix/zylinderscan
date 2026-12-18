@@ -81,6 +81,8 @@ final class ScanArchive {
     private long analysisMs = -1;
     // Writer thread only.
     private final List<ScanFrame> analysisFrames = new ArrayList<>();
+    /** analysisFrames with the poses the analysis used (refined when PoseRefiner applied), same order; null before. */
+    private volatile List<ScanFrame> posedFrames;
     private final Buffer encoded = new Buffer(2 << 20);
     private final PngGray png = new PngGray();
     private byte[] nv21 = new byte[0];
@@ -489,6 +491,7 @@ final class ScanArchive {
                     }
                     thumbnail = thumbnail(overlay);
                     analysisFrames.clear();
+                    posedFrames = null;
                     JSONObject scan = new JSONObject().put("version", 2).put("device", Build.MODEL)
                             .put("screw_head_diameter_mm", diameterMm).put("depth_enabled", false)
                             .put("image_width", imageWidth == 0 ? JSONObject.NULL : imageWidth)
@@ -540,6 +543,7 @@ final class ScanArchive {
                 Log.e(TAG, "Could not save scan", e);
             } finally {
                 analysisFrames.clear();
+                posedFrames = null;
                 png.end();
                 temporary.delete();
                 finished.accept(result);
@@ -559,6 +563,7 @@ final class ScanArchive {
                 Log.w(TAG, "Discarded ZIP not closed", e);
             } finally {
                 analysisFrames.clear();
+                posedFrames = null;
                 png.end();
                 temporary.delete();
             }
@@ -574,14 +579,57 @@ final class ScanArchive {
     private CylinderAnalyzer.Measurement analyze() {
         try {
             long start = SystemClock.elapsedRealtime();
-            CylinderAnalyzer.Measurement measurement = CylinderAnalyzer.analyze(analysisFrames, diameterMm);
+            PoseRefiner.Result poses;
+            try {
+                poses = PoseRefiner.refine(analysisFrames);
+            } catch (RuntimeException | OutOfMemoryError e) {
+                Log.w(TAG, "Pose refinement failed, ARCore poses kept", e);
+                poses = new PoseRefiner.Result(analysisFrames, false, "poses: refinement failed (" + e.getClass().getSimpleName() + ")");
+            }
+            long refineMs = SystemClock.elapsedRealtime() - start;
+            posedFrames = poses.frames();
+            CylinderAnalyzer.Measurement measurement = CylinderAnalyzer.analyze(poses.frames(), diameterMm, poses.points(), tapRay());
             analysisMs = SystemClock.elapsedRealtime() - start;
-            Log.i(TAG, "Analysis took " + analysisMs + " ms for " + analysisFrames.size() + " frames");
-            if (measurement != null) return measurement;
+            Log.i(TAG, "Analysis took " + analysisMs + " ms (poses " + refineMs + " ms) for " + analysisFrames.size() + " frames; " + poses.note());
+            if (measurement != null) {
+                String note = String.format(Locale.ROOT, "%s, %d ms | ", poses.note(), refineMs);
+                return new CylinderAnalyzer.Measurement(measurement.ok(), measurement.failure(), measurement.leftMm(),
+                        measurement.rightMm(), measurement.arcoreLeftMm(), measurement.arcoreRightMm(), measurement.scale(),
+                        measurement.screw(), measurement.leftFace(), measurement.rightFace(), measurement.axis(),
+                        measurement.overviewFrame(), note + (measurement.diagnostics() == null ? "" : measurement.diagnostics()));
+            }
             return CylinderAnalyzer.Measurement.failed("Auswertung fehlgeschlagen.", "analyzer returned null");
         } catch (RuntimeException | OutOfMemoryError | StackOverflowError e) {
             Log.e(TAG, "Analysis failed", e);
             return CylinderAnalyzer.Measurement.failed("Auswertung fehlgeschlagen.", e.toString());
+        }
+    }
+
+    /** The screw tap as a ray in anchor coordinates; null without a tap frame. */
+    private CylinderAnalyzer.Tap tapRay() {
+        JSONObject info = screwTap, meta = tapMeta;
+        if (info == null || meta == null) return null;
+        try {
+            JSONObject snap = info.optJSONObject("snap");
+            JSONArray px = info.optJSONArray("image_tap_px");
+            double u, v;
+            if (snap != null) {
+                u = snap.getDouble("u");
+                v = snap.getDouble("v");
+            } else if (px != null) {
+                u = px.getDouble(0);
+                v = px.getDouble(1);
+            } else {
+                return null;
+            }
+            JSONArray f = meta.getJSONArray("focal_length_px"), c = meta.getJSONArray("principal_point_px");
+            JSONArray t = meta.getJSONArray("camera_to_anchor_translation_m"), q = meta.getJSONArray("camera_to_anchor_rotation_xyzw");
+            return CylinderAnalyzer.Tap.fromPixel(u, v, f.getDouble(0), f.getDouble(1), c.getDouble(0), c.getDouble(1),
+                    new double[]{t.getDouble(0), t.getDouble(1), t.getDouble(2)},
+                    new double[]{q.getDouble(0), q.getDouble(1), q.getDouble(2), q.getDouble(3)});
+        } catch (JSONException e) {
+            Log.w(TAG, "Screw tap not usable", e);
+            return null;
         }
     }
 
@@ -611,9 +659,10 @@ final class ScanArchive {
     /** overviewFrame is a position in the analysed list; it equals frames/<n> unless a frame was skipped. */
     private Bitmap overlay(CylinderAnalyzer.Measurement m) {
         int position = m.overviewFrame();
-        if (position < 0 || position >= analysisFrames.size()) return null;
+        List<ScanFrame> posed = posedFrames != null ? posedFrames : analysisFrames;
+        if (position < 0 || position >= posed.size()) return null;
         try {
-            return ResultOverlay.render(analysisFrames.get(position), m, quarterTurns);
+            return ResultOverlay.render(posed.get(position), m, quarterTurns);
         } catch (RuntimeException | OutOfMemoryError e) {
             Log.e(TAG, "Overlay failed", e);
             return null;

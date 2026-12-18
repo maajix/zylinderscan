@@ -70,11 +70,12 @@ public final class AnalyzerSyntheticTest {
         if (only.contains("b") || only.contains("c")) bResult = render(b, capture(width, 12), cache);
         if (only.contains("b")) outcomes.add(run("b", "offset +4, tL 8, tR 12", true, bResult));
         if (only.contains("c")) {
+            // Since b18 lengths keep ARCore's scale (the screw head no longer rescales them), so a scale error here
+            // would be reported as it is: this scene tests pose noise only.
             SyntheticScan.Capture errors = capture(width, 13);
-            errors.scaleError = 1.03;
             errors.poseRotationSigmaDeg = 0.03;
             errors.poseTranslationSigmaMm = 0.2;
-            outcomes.add(run("c", "(b) + scale 1.03, pose noise 0.03 deg / 0.2 mm", true,
+            outcomes.add(run("c", "(b) + pose noise 0.03 deg / 0.2 mm", true,
                     SyntheticScan.rewrap(bResult, errors)));
         }
         if (only.contains("d")) outcomes.add(run("d", "T 68, backset 55, axisY 30", true, render(d, capture(width, 14), cache)));
