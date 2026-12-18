@@ -17,8 +17,8 @@
             android:authorities="dev.zylinderscan.scans"
             android:exported="false"
             android:grantUriPermissions="true" />
-        <!-- Any direction: the frames are the same; orientation changes keep the ARCore session and a running scan. -->
-        <activity android:name=".ScanActivity" android:exported="true" android:screenOrientation="fullSensor"
+        <!-- Upright only (also upside down), since 0.2-b19: the recording takes frames only while the phone is held upright. -->
+        <activity android:name=".ScanActivity" android:exported="true" android:screenOrientation="sensorPortrait"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

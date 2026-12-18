@@ -134,7 +134,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
 
     /** The screen keeps its direction while recording: a sweep tilts the phone, and a turning UI would only confuse. */
     private void holdOrientation(boolean hold) {
-        setRequestedOrientation(hold ? ActivityInfo.SCREEN_ORIENTATION_LOCKED : ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+        setRequestedOrientation(hold ? ActivityInfo.SCREEN_ORIENTATION_LOCKED : ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
     }
 
     private void initializeCamera() {
@@ -451,6 +451,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         private final ScanGuide guide = new ScanGuide();
         private ScanScreen.Guide shownGuide = ScanScreen.Guide.TAP;
         private Measure lastMeasure;
+        /** The phone is held sideways: hint UPRIGHT, and the recording takes no frames (ScanGuide.sideways). */
+        private boolean sideways;
         private long lastAimUpdate;
         private boolean aimFeaturesOn;
         private long aimSince;
@@ -529,6 +531,10 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             } else if (search != null && ready) {
                 searchLock(frame, camera);
             }
+            if (ready) {
+                float[] cx = camera.getPose().getXAxis(), cy = camera.getPose().getYAxis();
+                sideways = ScanGuide.sideways(ScanGuide.toDouble(cx), ScanGuide.toDouble(cy), WORLD_UP);
+            }
             Measure measure = ready && lock != null && lock.getTrackingState() == TrackingState.TRACKING
                     ? measure(camera) : null;
             if (measure != null) {
@@ -556,7 +562,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 pendingRetap = null;
                 if (ready && restartOnScrew(frame, camera, r[0], r[1])) return;
             }
-            if (ready && anchor.getTrackingState() == TrackingState.TRACKING) {
+            if (ready && !sideways && anchor.getTrackingState() == TrackingState.TRACKING) {
                 try {
                     Pose worldToAnchor = anchor.getPose().inverse();
                     Pose cameraToAnchor = worldToAnchor.compose(camera.getPose());
@@ -688,7 +694,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             Measure m = measure != null ? measure : lastMeasure;
             if (m == null) return shownGuide;
             ScanGuide.Hint hint = guide.update(new ScanGuide.Input(true, m.inFront, m.ndcX, m.ndcY, m.height,
-                    m.distance, lockDistanceKnown, m.pitchDeg, recording, tooFast, needMore, next), now);
+                    m.distance, lockDistanceKnown, m.pitchDeg, recording, tooFast, needMore, next, sideways), now);
             shownGuide = new ScanScreen.Guide(hint, (int) Math.round(m.distance * 100),
                     ScanGuide.side(m.inFront, m.ndcX, m.ndcY), guide.heightCm());
             return shownGuide;

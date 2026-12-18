@@ -670,6 +670,8 @@ final class ScanScreen {
                     activity.getString(R.string.hint_distance, g.distanceCm(), TARGET_CM));
             case FARTHER -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_farther, str(R.string.hint_farther),
                     activity.getString(R.string.hint_distance, g.distanceCm(), TARGET_CM));
+            case UPRIGHT -> setHintPill(LOOK_YELLOW, R.drawable.ic_hint_move, str(R.string.hint_upright),
+                    str(R.string.hint_upright_detail));
             case CENTER -> setHintPill(LOOK_YELLOW, switch (g.side()) {
                 case LEFT -> R.drawable.ic_hint_left;
                 case RIGHT -> R.drawable.ic_hint_right;

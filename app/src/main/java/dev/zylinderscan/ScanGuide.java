@@ -57,10 +57,23 @@ final class ScanGuide {
      * SEARCH: tapped, waiting for a measured point on the tap ray (pill only, not from evaluate). GO_LEFT, GO_RIGHT:
      * recording, swing on to that side.
      */
-    enum Hint { TAP, SEARCH, CENTER, LOWER, HIGHER, CLOSER, FARTHER, TOO_FAST, GO_LEFT, GO_RIGHT, MORE_FRAMES, OK }
+    enum Hint { TAP, SEARCH, UPRIGHT, CENTER, LOWER, HIGHER, CLOSER, FARTHER, TOO_FAST, GO_LEFT, GO_RIGHT, MORE_FRAMES, OK }
 
     /** Where the lock is, seen from the middle of the picture: the way to turn the phone. */
     enum Side { LEFT, RIGHT, UP, DOWN }
+
+    /**
+     * Whether the phone is held sideways (landscape). cameraX/cameraY: the image's right and up directions
+     * (ARCore Camera.getPose(), in sensor readout order); up: world up. Held upright (portrait, also upside down)
+     * the image's long side, its x axis, runs along gravity. Since 0.2-b19 the app records only upright: of 8 real
+     * scans of one door, the 4 held upright all measured (left 34.69-35.57 mm), of the 4 held sideways one failed
+     * and one stayed uncertain.
+     */
+    static boolean sideways(double[] cameraX, double[] cameraY, double[] up) {
+        double x = cameraX[0] * up[0] + cameraX[1] * up[1] + cameraX[2] * up[2];
+        double y = cameraY[0] * up[0] + cameraY[1] * up[1] + cameraY[2] * up[2];
+        return Math.abs(y) > Math.abs(x);
+    }
 
     /** The side by the larger screen offset; behind the camera the direction is reversed. */
     static Side side(boolean inFront, double ndcX, double ndcY) {
@@ -76,7 +89,15 @@ final class ScanGuide {
      */
     record Input(boolean anchored, boolean inFront, double ndcX, double ndcY, double heightM, double distanceM,
             boolean distanceKnown, double pitchDeg, boolean recording, boolean tooFast, boolean needMoreFrames,
-            int sweepNext) {
+            int sweepNext, boolean sideways) {
+        /** Held upright (see ScanGuide.sideways). */
+        Input(boolean anchored, boolean inFront, double ndcX, double ndcY, double heightM, double distanceM,
+                boolean distanceKnown, double pitchDeg, boolean recording, boolean tooFast, boolean needMoreFrames,
+                int sweepNext) {
+            this(anchored, inFront, ndcX, ndcY, heightM, distanceM, distanceKnown, pitchDeg, recording, tooFast,
+                    needMoreFrames, sweepNext, false);
+        }
+
         /** sweepNext 0: no side left to swing to. */
         Input(boolean anchored, boolean inFront, double ndcX, double ndcY, double heightM, double distanceM,
                 boolean distanceKnown, double pitchDeg, boolean recording, boolean tooFast, boolean needMoreFrames) {
@@ -96,6 +117,7 @@ final class ScanGuide {
     /** The hint for this moment, without hysteresis. Exactly one, in this order. */
     static Hint evaluate(Input in) {
         if (!in.anchored()) return Hint.TAP;
+        if (in.sideways()) return Hint.UPRIGHT;
         if (!in.inFront() || Math.abs(in.ndcX()) > CENTER_FRACTION || Math.abs(in.ndcY()) > CENTER_FRACTION) {
             return Hint.CENTER;
         }

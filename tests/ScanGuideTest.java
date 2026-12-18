@@ -37,6 +37,15 @@ public final class ScanGuideTest {
                 "both sides done, frames missing");
         expect(Hint.OK, ScanGuide.evaluate(new Input(true, true, 0, 0, 0, 0.30, true, 0, false, false, false, -1)),
                 "aiming ignores the swing");
+        expect(Hint.UPRIGHT, ScanGuide.evaluate(new Input(true, true, 0.8, 0, 0, 0.30, true, 0, true, false, false, -1, true)),
+                "sideways before everything but the tap");
+        double[] up = {0, 1, 0};
+        if (ScanGuide.sideways(new double[]{0, 1, 0}, new double[]{-1, 0, 0}, up)
+                || ScanGuide.sideways(new double[]{0, -0.8, 0.6}, new double[]{0.9, 0, 0.44}, up)
+                || !ScanGuide.sideways(new double[]{1, 0, 0}, new double[]{0, 1, 0}, up)
+                || !ScanGuide.sideways(new double[]{0.6, -0.5, 0.62}, new double[]{0.5, 0.8, 0.33}, up)) {
+            throw new AssertionError("upright: image x along gravity; sideways: image y along gravity");
+        }
     }
 
     /** Distance from the snapped head: the real demo tap (r 30.7 px, fx 1316, 9.2 mm) gives 0.197 m. */

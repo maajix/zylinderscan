@@ -26,6 +26,8 @@
     <string name="hint_farther">Etwas weiter weg</string>
     <string name="hint_distance">%1$d cm → %2$d cm</string>
     <string name="hint_center">Schraube in die Mitte</string>
+    <string name="hint_upright">Handy hochkant halten</string>
+    <string name="hint_upright_detail">quer nimmt die App keine Bilder auf</string>
     <string name="hint_ok">Gut so</string>
     <string name="hint_ok_recording">langsam weiter</string>
     <string name="hint_ok_aiming">jetzt Auslöser tippen</string>
