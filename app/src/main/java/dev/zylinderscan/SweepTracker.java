@@ -110,6 +110,16 @@ final class SweepTracker {
         return started ? Math.max(0, Math.min(1, maxYaw / SIDE_TARGET_DEG)) : 0;
     }
 
+    /** Furthest swing to the left side, degrees (0 before the first pose). */
+    double leftDeg() {
+        return started ? Math.max(0, -minYaw) : 0;
+    }
+
+    /** Furthest swing to the right side, degrees. */
+    double rightDeg() {
+        return started ? Math.max(0, maxYaw) : 0;
+    }
+
     /** 0..1 of both sides together. */
     double progress() {
         return 0.5 * (left() + right());

@@ -56,6 +56,9 @@ final class ScanArchive {
     private int quarterTurns;
     private final FrameBudget budget = new FrameBudget();
     private volatile JSONObject frameTimes;
+    // How the recording ended (scan.json "capture") and the app version; set on the GL thread before finish.
+    private volatile JSONObject capture;
+    private volatile String appVersion;
     private volatile JSONObject lock;
     // Re-measures the tapped screw from the saved frames (guidance only); null when there is no tap point.
     private volatile LockRefiner lockRefiner;
@@ -174,6 +177,18 @@ final class ScanArchive {
         png.write(gray, 0, tapWidth, tapWidth, tapHeight, encoded);
         writeStored("tap/gray.png", encoded);
         writeEntry("tap/frame.json", meta.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** stop: why the recording ended; leftDeg/rightDeg: furthest swing to each side (SweepTracker). */
+    void setCapture(String stop, long durationMs, double leftDeg, double rightDeg, String version) {
+        try {
+            capture = new JSONObject().put("stop", stop).put("duration_ms", durationMs)
+                    .put("left_deg", number(Math.round(leftDeg * 10) / 10.0))
+                    .put("right_deg", number(Math.round(rightDeg * 10) / 10.0));
+        } catch (JSONException e) {
+            Log.w(TAG, "Capture info not stored", e);
+        }
+        appVersion = version;
     }
 
     void setFrameTimes(JSONObject times) {
@@ -446,8 +461,9 @@ final class ScanArchive {
     }
 
     /**
-     * Runs on the writer thread; a complete scan is analysed before the ZIP is closed, then the scan
-     * goes into the history (also when the UI no longer waits for it). note: why it is incomplete.
+     * Runs on the writer thread; the scan is analysed before the ZIP is closed (a partial one too, its values are
+     * uncertain), then it goes into the history (also when the UI no longer waits for it). note: why it is
+     * incomplete.
      */
     void finish(boolean complete, long durationMs, String note, Consumer<Result> finished) {
         writer.execute(() -> {
@@ -462,7 +478,7 @@ final class ScanArchive {
                     GrayWriter grayWriter = new GrayWriter(new ArrayList<>(analysisFrames));
                     grayWriter.start();
                     try {
-                        if (complete && !analysisCancelled && !analysisFrames.isEmpty()) measurement = analyze();
+                        if (!analysisCancelled && !analysisFrames.isEmpty()) measurement = analyze();
                     } finally {
                         grayWriter.finish();
                     }
@@ -480,7 +496,9 @@ final class ScanArchive {
                             .put("frames", frames).put("depth_frames", 0).put("complete", complete)
                             .put("frame_files", new JSONArray().put("gray.png").put("frame.json"))
                             .put("gray_frames", grayFrames)
-                            .put("analysis_ms", analysisMs < 0 ? JSONObject.NULL : analysisMs);
+                            .put("analysis_ms", analysisMs < 0 ? JSONObject.NULL : analysisMs)
+                            .put("app_version", appVersion == null ? JSONObject.NULL : appVersion);
+                    if (capture != null) scan.put("capture", capture);
                     LockRefiner refiner = lockRefiner;
                     if (refiner != null) {
                         refiner.shutdown();
@@ -508,8 +526,9 @@ final class ScanArchive {
                     long now = System.currentTimeMillis();
                     String name = "ZylinderScan-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT)
                             .format(new Date(now)) + ".zip";
-                    boolean measured = measurement != null && measurement.ok()
-                            && Double.isFinite(measurement.leftMm()) && Double.isFinite(measurement.rightMm());
+                    // Every length the analyzer computed is kept, also with doubts (failure) or one side only.
+                    boolean measured = measurement != null
+                            && (Double.isFinite(measurement.leftMm()) || Double.isFinite(measurement.rightMm()));
                     ScanHistory.Entry draft = new ScanHistory.Entry(null, now, name, frames, durationMs, complete,
                             measured, measured ? measurement.leftMm() : Double.NaN,
                             measured ? measurement.rightMm() : Double.NaN,
