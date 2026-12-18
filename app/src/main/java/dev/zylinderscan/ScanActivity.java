@@ -348,12 +348,26 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         screen.showIdle(message);
     }
 
+    /** Every capture is analysed now, a partial one too: its values are shown as uncertain. */
     private void saving(ScanArchive archive, boolean complete, int frames) {
         pendingSaves++;
         awaited = archive;
         holdOrientation(false);
-        if (complete) screen.showAnalysing(frames);
-        else screen.showSaving(frames);
+        screen.showAnalysing(frames);
+    }
+
+    private String appVersion;
+
+    /** versionName of the installed app, for scan.json. */
+    private String appVersion() {
+        if (appVersion == null) {
+            try {
+                appVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            } catch (Exception e) {
+                appVersion = "";
+            }
+        }
+        return appVersion;
     }
 
     private void scanFinished(int id, ScanArchive.Result result) {
@@ -488,7 +502,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                 cameraFailed = true;
                 Log.e(TAG, "Camera update failed", e);
                 boolean interruptedScan = archive != null;
-                finish(false, R.string.result_stopped);
+                finish(false, R.string.result_stopped, "camera_error");
                 runOnUiThread(() -> {
                     tracking = false;
                     screen.setTracking(false);
@@ -552,21 +566,21 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
                     frameSaved = archive.collect(frame, cameraToAnchor, up, sweep.yaw());
                 } catch (Exception e) {
                     Log.e(TAG, "Frame export failed", e);
-                    finish(false, R.string.error_not_saved);
+                    finish(false, R.string.error_not_saved, "export_error");
                     return;
                 }
             }
             int frames = archive.frameCount();
             long now = SystemClock.elapsedRealtime();
             if (sweep.complete() && frames >= ScanScreen.MIN_FRAMES) {
-                finish(true, 0);
+                finish(true, 0, "sweep_complete");
             } else if (now - startedAt >= MAX_CAPTURE_MS) {
                 // Analyse what is there when both sides are nearly done; else name the side that is missing.
                 boolean leftShort = sweep.left() < SweepTracker.ANALYSE_FRACTION;
                 boolean rightShort = sweep.right() < SweepTracker.ANALYSE_FRACTION;
-                if (sweep.enough()) finish(true, 0);
+                if (sweep.enough()) finish(true, 0, "time_limit");
                 else finish(false, leftShort && rightShort ? R.string.result_missing_both
-                        : leftShort ? R.string.result_missing_left : R.string.result_missing_right);
+                        : leftShort ? R.string.result_missing_left : R.string.result_missing_right, "time_limit");
             } else if (now - lastUiUpdate >= UI_UPDATE_MS) {
                 lastUiUpdate = now;
                 ScanScreen.Sweep state = new ScanScreen.Sweep((float) sweep.progress(), (float) sweep.left(),
@@ -579,8 +593,10 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             }
         }
 
+        /** The shutter during the recording (ScanScreen's StopGuard let it through). */
         private void stop() {
-            finish(false, R.string.result_stopped);
+            if (sweep != null && sweep.enough()) finish(true, 0, "shutter");
+            else finish(false, R.string.result_stopped, "shutter");
         }
 
         private void tap(float x, float y, double screwMm) {
@@ -1127,7 +1143,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         }
 
         private void pause() {
-            finish(false, R.string.result_stopped);
+            finish(false, R.string.result_stopped, "paused");
             cancelSearch();
             if (aimFeaturesOn) configureAimFeatures(false);
             activeSession = null;
@@ -1179,8 +1195,11 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             }
         }
 
-        /** reason: string shown for an incomplete capture, 0 for a complete one. */
-        private void finish(boolean complete, int reason) {
+        /**
+         * reason: string shown for an incomplete capture, 0 for a complete one. stop: why the recording ended, for
+         * scan.json (sweep_complete, time_limit, shutter, paused, camera_error, export_error).
+         */
+        private void finish(boolean complete, int reason, String stop) {
             if (pending) runOnUiThread(() -> scanEnded(null));
             pending = false;
             if (archive == null) return;
@@ -1198,6 +1217,8 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             frameTimes = null;
             int frames = saving.frameCount();
             long durationMs = SystemClock.elapsedRealtime() - startedAt;
+            saving.setCapture(stop, durationMs, sweep == null ? Double.NaN : sweep.leftDeg(),
+                    sweep == null ? Double.NaN : sweep.rightDeg(), appVersion());
             // Posted before the writer callback, so the id below is the current scan's id.
             runOnUiThread(() -> {
                 ScanActivity.this.saving(saving, complete, frames);

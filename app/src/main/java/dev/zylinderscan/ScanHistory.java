@@ -28,8 +28,9 @@ final class ScanHistory implements HistoryStore {
     private static final long STALE_MS = 60 * 60_000L;
 
     /**
-     * One saved scan. measured: both lengths are known. failure: analyzer text of a failed analysis;
-     * note: why a capture is incomplete (stopped, swing too short); both may be null.
+     * One saved scan. measured: at least one length is known (NaN for a side that was not found). failure: the
+     * analyzer's doubts about the values, or why there is none; note: why a capture is incomplete (stopped, swing
+     * too short); both may be null.
      */
     record Entry(String id, long createdAt, String name, int frames, long durationMs, boolean complete,
             boolean measured, double leftMm, double rightMm, String failure, String note,
@@ -163,18 +164,23 @@ final class ScanHistory implements HistoryStore {
     private static JSONObject toJson(Entry e) throws JSONException {
         return new JSONObject().put("createdAt", e.createdAt()).put("name", e.name()).put("frames", e.frames())
                 .put("durationMs", e.durationMs()).put("complete", e.complete()).put("measured", e.measured())
-                .put("leftMm", e.measured() ? e.leftMm() : JSONObject.NULL)
-                .put("rightMm", e.measured() ? e.rightMm() : JSONObject.NULL)
+                .put("leftMm", e.measured() && Double.isFinite(e.leftMm()) ? e.leftMm() : JSONObject.NULL)
+                .put("rightMm", e.measured() && Double.isFinite(e.rightMm()) ? e.rightMm() : JSONObject.NULL)
                 .put("failure", e.failure() == null ? JSONObject.NULL : e.failure())
                 .put("note", e.note() == null ? JSONObject.NULL : e.note())
                 .put("innerLeft", e.innerLeft()).put("screwMm", e.screwMm()).put("bytes", e.bytes());
+    }
+
+    /** A length or NaN (null: not measured, or that side alone was not found). */
+    private static double mm(JSONObject o, String key) throws JSONException {
+        return o.isNull(key) ? Double.NaN : o.getDouble(key);
     }
 
     private static Entry fromJson(String id, JSONObject o) throws JSONException {
         boolean measured = o.getBoolean("measured");
         return new Entry(id, o.getLong("createdAt"), o.getString("name"), o.getInt("frames"),
                 o.getLong("durationMs"), o.getBoolean("complete"), measured,
-                measured ? o.getDouble("leftMm") : Double.NaN, measured ? o.getDouble("rightMm") : Double.NaN,
+                mm(o, "leftMm"), mm(o, "rightMm"),
                 o.isNull("failure") ? null : o.getString("failure"), o.isNull("note") ? null : o.getString("note"),
                 o.optBoolean("innerLeft", true), o.optDouble("screwMm", Double.NaN), o.optLong("bytes"));
     }

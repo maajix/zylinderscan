@@ -11,6 +11,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Layout;
@@ -142,6 +143,9 @@ final class ScanScreen {
     private volatile boolean anchored;
     private boolean searching;
     private Guide lastGuide = Guide.TAP;
+    // Shutter during the recording: an early tap warns first (StopGuard); the last swing state says how far.
+    private final StopGuard stopGuard = new StopGuard();
+    private Sweep lastSweep;
     private int lastFrames = -1;
     private int lastGuidePercent = -1;
     private double screwMm = 9.2;
@@ -400,9 +404,13 @@ final class ScanScreen {
             chip.setEnabled(false);
             shutter.setEnabled(true);
             shutter.setContentDescription(str(R.string.action_stop));
+            stopGuard.reset();
         }
-        // Exactly one hint: the guide decides, including the swing hints (side to go, too fast, more frames).
-        setGuidePill(g, true, Math.max(0, MIN_FRAMES - s.frames()));
+        lastSweep = s;
+        // Exactly one hint: the guide decides, including the swing hints (side to go, too fast, more frames); after
+        // an early shutter tap the stop warning replaces it for 3 s.
+        if (stopGuard.warning(SystemClock.uptimeMillis())) showStopWarning(s);
+        else setGuidePill(g, true, Math.max(0, MIN_FRAMES - s.frames()));
         guide.showSweep(s.left(), s.right(), s.position(), s.next());
         shutter.showRecording(s.progress());
         int percent = Math.round(s.progress() * 10) * 10;
@@ -424,13 +432,6 @@ final class ScanScreen {
         counter.setContentDescription(activity.getString(R.string.counter_description, s.frames(), MIN_FRAMES));
     }
 
-    /** An incomplete capture is being written; no analysis follows. */
-    void showSaving(int frames) {
-        mode = Mode.STARTING;
-        setPill(R.color.dot_analysing, str(R.string.pill_saving), activity.getString(R.string.pill_frames, frames), 3, false);
-        shutter.setEnabled(false);
-    }
-
     void showAnalysing(int frames) {
         mode = Mode.ANALYSING;
         showLayer(Mode.ANALYSING);
@@ -446,19 +447,30 @@ final class ScanScreen {
         showLayer(Mode.RESULT);
         boolean valid = e.measured();
         boolean complete = e.complete();
+        // Values with doubts (a side not sure, a partial sweep) are shown, marked uncertain.
+        boolean uncertain = valid && (e.failure() != null || !complete);
         int seconds = (int) Math.round(e.durationMs() / 1000.0);
         String framesTime = activity.getString(R.string.pill_frames_time, e.frames(), seconds);
-        if (valid) setPill(R.color.dot_ready, str(R.string.pill_done), framesTime, 3, false);
+        if (valid && uncertain) setPill(R.color.dot_searching, str(R.string.pill_uncertain), framesTime, 3, false);
+        else if (valid) setPill(R.color.dot_ready, str(R.string.pill_done), framesTime, 3, false);
         else if (!complete) setPill(R.color.dot_searching, str(R.string.pill_stopped), framesTime, 3, false);
         else setPill(R.color.dot_searching, str(R.string.pill_failed), framesTime, 3, false);
 
-        int stampColor = activity.getColor(valid ? R.color.ink_blue : R.color.ink_error);
-        stamp.setText(valid ? R.string.stamp_measured : complete ? R.string.stamp_failed : R.string.stamp_partial);
+        int stampColor = activity.getColor(valid && !uncertain ? R.color.ink_blue : R.color.ink_error);
+        stamp.setText(uncertain ? R.string.stamp_uncertain : valid ? R.string.stamp_measured
+                : complete ? R.string.stamp_failed : R.string.stamp_partial);
         stamp.setTextColor(stampColor);
         ((GradientDrawable) stamp.getBackground().mutate()).setStroke(dp(1.5f), stampColor);
 
         if (valid) {
-            sheetMessage.setVisibility(View.GONE);
+            if (uncertain) {
+                String why = e.failure() == null ? "" : e.failure().trim();
+                if (!complete && e.note() != null) why = (e.note() + " " + why).trim();
+                sheetMessage.setText(activity.getString(R.string.result_uncertain, why));
+                sheetMessage.setVisibility(View.VISIBLE);
+            } else {
+                sheetMessage.setVisibility(View.GONE);
+            }
             leftMm = e.leftMm();
             rightMm = e.rightMm();
             innerLeft = e.innerLeft();
@@ -519,17 +531,20 @@ final class ScanScreen {
         bar.setTranslationY(-lift);
     }
 
-    /** Left and right stay in place; "Seiten tauschen" only moves the Innen/Außen badges. */
+    /**
+     * Left and right stay in place; "Seiten tauschen" only moves the Innen/Außen badges. Values in whole millimetres,
+     * from .5 up (wholeMm); a side that was not found shows a dash.
+     */
     private void renderMeasured() {
-        long left = Math.round(leftMm * 10);
-        long right = Math.round(rightMm * 10);
-        drawing.showMeasured(tenths(left), tenths(right), innerLeft, screwLabel(entry == null ? screwMm : entry.screwMm()));
+        String left = wholeMm(leftMm), right = wholeMm(rightMm);
+        drawing.showMeasured(left, right, innerLeft, screwLabel(entry == null ? screwMm : entry.screwMm()));
         String inner = str(R.string.badge_inner);
         String outer = str(R.string.badge_outer);
         drawing.setContentDescription(activity.getString(R.string.drawing_description,
-                innerLeft ? inner : outer, tenths(left), innerLeft ? outer : inner, tenths(right)));
+                innerLeft ? inner : outer, left, innerLeft ? outer : inner, right));
         // The total uses the shown (rounded) values so the numbers add up.
-        tableTotal.setText(activity.getString(R.string.value_mm, tenths(left + right)));
+        tableTotal.setText(Double.isFinite(leftMm) && Double.isFinite(rightMm)
+                ? activity.getString(R.string.value_mm, Long.toString(Math.round(leftMm) + Math.round(rightMm))) : "–");
         if (tableFit != null) sheetScroll.post(tableFit);
     }
 
@@ -862,8 +877,22 @@ final class ScanScreen {
     }
 
     private void onShutter() {
-        if (mode == Mode.READY && anchored) listener.onStartScan(screwMm);
-        else if (mode == Mode.RECORDING) listener.onStopScan();
+        if (mode == Mode.READY && anchored) {
+            listener.onStartScan(screwMm);
+        } else if (mode == Mode.RECORDING) {
+            Sweep s = lastSweep;
+            StopGuard.Action action = s == null ? StopGuard.Action.STOP
+                    : stopGuard.tap(SystemClock.uptimeMillis(), s.left(), s.right());
+            if (action == StopGuard.Action.STOP) listener.onStopScan();
+            else showStopWarning(s);
+        }
+    }
+
+    /** First shutter tap before both sides are done: names the side to go; a second tap within 3 s stops. */
+    private void showStopWarning(Sweep s) {
+        boolean right = s.next() > 0;
+        setHintPill(LOOK_YELLOW, right ? R.drawable.ic_hint_right : R.drawable.ic_hint_left, str(R.string.stop_warn),
+                str(right ? R.string.stop_warn_right : R.string.stop_warn_left));
     }
 
     void showHelp() {
@@ -978,7 +1007,9 @@ final class ScanScreen {
         return format.format(mm);
     }
 
-    static String tenths(long tenths) {
-        return String.format(Locale.GERMANY, "%.1f", tenths / 10.0);
+    /** Whole millimetres, from .5 up (25.45 -> 25, 24.5 -> 25); a dash for no value. */
+    static String wholeMm(double mm) {
+        return Double.isFinite(mm) ? Long.toString(Math.round(mm)) : "–";
     }
+
 }

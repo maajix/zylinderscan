@@ -276,9 +276,11 @@ final class HistoryScreen {
             TextView meta = row.findViewById(R.id.item_meta);
             String size = megabytes(e.bytes());
             if (e.measured()) {
-                values.setText(activity.getString(R.string.history_values,
-                        ScanScreen.tenths(Math.round(e.leftMm() * 10)), ScanScreen.tenths(Math.round(e.rightMm() * 10))));
-                values.setTextColor(activity.getColor(R.color.ink));
+                String lengths = activity.getString(R.string.history_values,
+                        ScanScreen.wholeMm(e.leftMm()), ScanScreen.wholeMm(e.rightMm()));
+                boolean uncertain = e.failure() != null || !e.complete();
+                values.setText(uncertain ? activity.getString(R.string.history_uncertain, lengths) : lengths);
+                values.setTextColor(activity.getColor(uncertain ? R.color.ink_error : R.color.ink));
                 meta.setText(activity.getString(R.string.history_meta, activity.getString(
                         e.innerLeft() ? R.string.history_inner_left : R.string.history_inner_right), e.frames(), size));
             } else {

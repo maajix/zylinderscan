@@ -24,6 +24,8 @@ final class CylinderAnalyzer {
      * leftMm/rightMm: screw-centre to outer face along the axis, scaled by the screw reference.
      * arcoreLeftMm/arcoreRightMm: the same distances in raw ARCore metric scale (diagnostic).
      * scale: millimetres per ARCore millimetre (screw reference / measured screw diameter).
+     * ok: no doubt. Otherwise failure names the doubts; leftMm/rightMm still hold every length that could be
+     * computed (NaN only where nothing was found), so the app can show uncertain values instead of none.
      */
     record Measurement(boolean ok, String failure, double leftMm, double rightMm,
             double arcoreLeftMm, double arcoreRightMm, double scale,
@@ -119,8 +121,10 @@ final class CylinderAnalyzer {
             List<Integer> use = RosetteFinder.sideFrames(frames, screwRef, n0, m0, side);
             sideUse.add(use);
             if (use.size() < 3) {
-                return Measurement.failed("Zu wenige Bilder von der " + (side < 0 ? "linken" : "rechten")
-                        + " Türseite. Schwenke weiter um den Stulp herum.", diag + fmt(" | sideFrames=%d", use.size()));
+                // Too few views of this side: no value there; the other side may still be measured.
+                sideTracks.add(new ArrayList<>());
+                diag.append(fmt(" | %s sideFrames=%d", side < 0 ? "left" : "right", use.size()));
+                continue;
             }
             List<RosetteFinder.Peak> peaks = RosetteFinder.sweep(frames, edges, use, screwRef, n0, up0, m0, side, 6000);
             List<RosetteFinder.Track> grouped = RosetteFinder.group(peaks);
@@ -178,9 +182,15 @@ final class CylinderAnalyzer {
         boolean[] plate = new boolean[2];
         PlateFinder.Lines[] plateLines = new PlateFinder.Lines[2];
         double[] faceRms = new double[2], faceSigN = new double[2];
+        // Best round fit of a side that failed the gates: shown as an uncertain value instead of none.
+        Circle3[] weak = new Circle3[2];
+        double[] weakRms = new double[2], weakSigN = new double[2];
         for (int k = 0; k < 2; k++) {
             int side = k == 0 ? -1 : 1;
-            String name = side < 0 ? "linken" : "rechten";
+            if (sideUse.get(k).size() < 3) {
+                missing[k] = true;
+                continue;
+            }
             List<ScanFrame> sideFrameList = new ArrayList<>();
             for (int i : sideUse.get(k)) sideFrameList.add(frames.get(i));
             RosetteFinder.Track rt = chosen[k];
@@ -230,6 +240,11 @@ final class CylinderAnalyzer {
                     diag.append(" | ").append(side < 0 ? "left" : "right").append(" rosette ").append(rosetteNote);
                     continue;
                 }
+                if (fit != null) {
+                    weak[k] = fit.circle();
+                    weakRms[k] = fit.rmsPx();
+                    weakSigN[k] = fit.sigmaNormalDeg();
+                }
             }
             List<PlateFinder.Lines> profile = PlateFinder.sweep(frames, edges, sideUse.get(k), screwRef, n0, up0, m0, side);
             PlateFinder.Lines pl = PlateFinder.outer(profile);
@@ -262,38 +277,52 @@ final class CylinderAnalyzer {
                     fit.frames(), fit.used(), fit.rmsPx(), fit.sigmaNormalDeg(), rosetteNote));
         }
 
-        // Both sides or no value: with one side alone the single strongest circle there was the wrong object in
-        // synthetic scans (up to 12 mm off, no noise); the pair on one axis is what rules that out.
-        if (missing[0] || missing[1]) {
-            String msg = missing[0] && missing[1]
-                    ? "Rosetten auf beiden Türseiten nicht sicher erkannt. Scanne erneut und schwenke ganz nach links und ganz nach rechts."
-                    : missing[0]
-                            ? "Linke Rosette bzw. linker Beschlag nicht sicher erkannt. Scanne erneut und schwenke weiter nach links."
-                            : "Rechte Rosette bzw. rechter Beschlag nicht sicher erkannt. Scanne erneut und schwenke weiter nach rechts.";
-            return Measurement.failed(msg, diag.toString());
+        // A side that failed the gates keeps its best round fit as an uncertain value (with one side alone the
+        // strongest circle there was the wrong object in synthetic scans, up to 12 mm off): a value with its doubt
+        // is shown instead of none. Each doubt below goes into the failure text; ok means no doubt.
+        List<String> unsure = new ArrayList<>();
+        for (int k = 0; k < 2; k++) {
+            if (!missing[k]) continue;
+            String where = k == 0 ? "Linke" : "Rechte";
+            if (weak[k] != null) {
+                faces[k] = weak[k];
+                faceRms[k] = weakRms[k];
+                faceSigN[k] = weakSigN[k];
+                unsure.add(where + " Rosette unsicher erkannt.");
+            } else {
+                unsure.add(where + " Rosette nicht gefunden.");
+            }
+        }
+        if (faces[0] == null && faces[1] == null) {
+            return Measurement.failed("Rosetten auf beiden Türseiten nicht gefunden. Scanne erneut und schwenke ganz nach links und ganz nach rechts.", diag.toString());
         }
         long tFaces = System.nanoTime();
         // Axis: face normals (both pointing right), plus the line through both rim centres when both are round.
         // The formal normal sigma ignores systematic errors (a knob hiding part of the rim, a chamfer); inflate it
         // with the fit rms so a clean, well-covered rim dominates.
-        double[] nl = orient(faces[0].normal(), n0), nr = orient(faces[1].normal(), n0);
-        double sl = Math.toRadians(Math.max(0.05, finite(faceSigN[0], 1)) * Math.max(1, faceRms[0] / 0.15));
-        double sr = Math.toRadians(Math.max(0.05, finite(faceSigN[1], 1)) * Math.max(1, faceRms[1] / 0.15));
-        double[] axisSum = Geo.add(Geo.scale(nl, 1 / (sl * sl)), Geo.scale(nr, 1 / (sr * sr)));
-        double[] line = Geo.sub(faces[1].center(), faces[0].center());
-        if (!plate[0] && !plate[1]) {
-            double sLine = Math.atan(0.001 / Math.max(Geo.norm(line), 1e-3));
-            axisSum = Geo.add(axisSum, Geo.scale(Geo.unit(line), 1 / (sLine * sLine)));
-        }
-        double[] axis = Geo.unit(axisSum);
-        double angleLR = Geo.angleDeg(nl, nr);
-        diag.append(fmt(" | angle(nL,nR)=%.2fdeg angle(axis,line)=%.2fdeg", angleLR, Geo.angleDeg(axis, line)));
-        if (angleLR > MAX_FACE_ANGLE_DEG) {
-            return Measurement.failed("Die beiden Beschläge sind nicht parallel erkannt. Scanne erneut.", diag.toString());
+        double[] axis;
+        if (faces[0] != null && faces[1] != null) {
+            double[] nl = orient(faces[0].normal(), n0), nr = orient(faces[1].normal(), n0);
+            double sl = Math.toRadians(Math.max(0.05, finite(faceSigN[0], 1)) * Math.max(1, faceRms[0] / 0.15));
+            double sr = Math.toRadians(Math.max(0.05, finite(faceSigN[1], 1)) * Math.max(1, faceRms[1] / 0.15));
+            double[] axisSum = Geo.add(Geo.scale(nl, 1 / (sl * sl)), Geo.scale(nr, 1 / (sr * sr)));
+            double[] line = Geo.sub(faces[1].center(), faces[0].center());
+            if (!plate[0] && !plate[1]) {
+                double sLine = Math.atan(0.001 / Math.max(Geo.norm(line), 1e-3));
+                axisSum = Geo.add(axisSum, Geo.scale(Geo.unit(line), 1 / (sLine * sLine)));
+            }
+            axis = Geo.unit(axisSum);
+            double angleLR = Geo.angleDeg(nl, nr);
+            diag.append(fmt(" | angle(nL,nR)=%.2fdeg angle(axis,line)=%.2fdeg", angleLR, Geo.angleDeg(axis, line)));
+            if (angleLR > MAX_FACE_ANGLE_DEG) unsure.add(fmt("Beschläge nicht parallel erkannt (%.1f°).", angleLR));
+        } else {
+            axis = orient((faces[0] != null ? faces[0] : faces[1]).normal(), n0);
+            diag.append(fmt(" | axis from one side, angle(axis,n0)=%.2fdeg", Geo.angleDeg(axis, n0)));
         }
         // Both faces are parallel to the door: refit with the common normal so a tilted single-side fit cannot shift
         // its face along the axis.
         for (int k = 0; k < 2; k++) {
+            if (faces[k] == null) continue;
             int side = k == 0 ? -1 : 1;
             double[] nk = Geo.scale(axis, Geo.dot(axis, faces[k].normal()) < 0 ? -1 : 1);
             if (plate[k]) {
@@ -325,7 +354,7 @@ final class CylinderAnalyzer {
         // short by the step.
         boolean[] stepped = new boolean[2];
         for (int k = 0; k < 2; k++) {
-            if (plate[k]) continue;
+            if (plate[k] || faces[k] == null) continue;
             double[] out = Geo.scale(axis, k == 0 ? -1 : 1);
             List<ScanFrame> seen = new ArrayList<>();
             for (ScanFrame f : frames) if (Geo.dot(out, Geo.sub(f.center(), faces[k].center())) > OUTER_RIM_VIEW_M) seen.add(f);
@@ -345,8 +374,7 @@ final class CylinderAnalyzer {
         }
         if (stepped[0] || stepped[1]) {
             String where = stepped[0] && stepped[1] ? "Auf beiden Seiten" : stepped[0] ? "Links" : "Rechts";
-            return Measurement.failed(where + " hat der Beschlag eine Stufe oder Kappe: seine Außenfläche ist nicht sicher "
-                    + "erkannt. Diese Seite bitte von Hand messen.", diag.toString());
+            unsure.add(where + " hat der Beschlag eine Stufe oder Kappe: der Wert kann zu kurz sein.");
         }
 
         // Reference screw: below the cylinder axis by the gate, and of all such screws the one whose ARCore-scale head
@@ -354,6 +382,7 @@ final class CylinderAnalyzer {
         double axisB = Double.NaN, plateLo = -1e9, plateHi = 1e9;
         int round = 0;
         for (int k = 0; k < 2; k++) {
+            if (faces[k] == null) continue;
             if (!plate[k]) {
                 double b = Geo.dot(Geo.sub(faces[k].center(), screwRef), up0) * 1000;
                 axisB = round == 0 ? b : 0.5 * (axisB + b);
@@ -376,7 +405,8 @@ final class CylinderAnalyzer {
             }
         }
         if (screw == null) {
-            return Measurement.failed("Stulpschraube unterhalb des Zylinders nicht gefunden. Filme den Stulp vollständig.", diag.toString());
+            screw = ref;
+            unsure.add("Stulpschraube unter dem Zylinder nicht sicher erkannt.");
         }
         double[] sc = screw.fit().circle().center();
         // Scale: the zero screw's head, unless another head on the faceplate line (same place along the axis and in
@@ -398,26 +428,26 @@ final class CylinderAnalyzer {
                     scaleScrew.fit().circle().radius() * 1000, scaleScrew.fit().rmsPx(),
                     screw.fit().circle().radius() * 1000, screw.fit().rmsPx()));
         }
-        double[] toScrew = Geo.sub(sc, faces[0].center());
+        double[] toScrew = Geo.sub(sc, (faces[0] != null ? faces[0] : faces[1]).center());
         double screwAxisDist = Geo.norm(Geo.sub(toScrew, Geo.scale(axis, Geo.dot(toScrew, axis))));
-        double arLeft = Geo.dot(axis, Geo.sub(sc, faces[0].center())) * 1000;
-        double arRight = Geo.dot(axis, Geo.sub(faces[1].center(), sc)) * 1000;
+        double arLeft = faces[0] == null ? Double.NaN : Geo.dot(axis, Geo.sub(sc, faces[0].center())) * 1000;
+        double arRight = faces[1] == null ? Double.NaN : Geo.dot(axis, Geo.sub(faces[1].center(), sc)) * 1000;
         double scale = screwDiameterMm / (2000 * scaleScrew.fit().circle().radius());
-        double left = arLeft * scale, right = arRight * scale;
         diag.append(fmt(" | screwAxisDist=%.1fmm scale=%.4f arcore=%.2f/%.2f", screwAxisDist * 1000, scale, arLeft, arRight));
         long tEnd = System.nanoTime();
         diag.append(fmt(" | ms edges=%d screws=%d sweep=%d faces=%d refit=%d", (tEdges - tStart) / 1000000, (tScrews - tEdges) / 1000000,
                 (tSweep - tScrews) / 1000000, (tFaces - tSweep) / 1000000, (tEnd - tFaces) / 1000000));
         if (scale < MIN_SCALE || scale > MAX_SCALE) {
-            return Measurement.failed(fmt("Schraubenmaßstab unplausibel (%.0f %% Abweichung). Prüfe den Schraubenkopfdurchmesser.",
-                    Math.abs(scale - 1) * 100), diag.toString());
+            // The wrong head was taken as the reference; ARCore's own scale is off by a few per cent only.
+            unsure.add(fmt("Schraubenmaßstab unplausibel (%.0f %% Abweichung), ARCore-Maßstab verwendet. Prüfe den Schraubenkopfdurchmesser.",
+                    Math.abs(scale - 1) * 100));
+            scale = 1;
         }
-        if (left < 5 || right < 5 || left > 150 || right > 150) {
-            return Measurement.failed("Maße unplausibel. Scanne erneut.", diag.toString());
-        }
+        double left = arLeft * scale, right = arRight * scale;
+        if (outside(left) || outside(right)) unsure.add("Maße unplausibel.");
         int overview = overviewFrame(frames, m0, sc, faces);
-        return new Measurement(true, null, left, right, arLeft, arRight, scale, screw.fit().circle(),
-                faces[0], faces[1], axis, overview, diag.toString());
+        return new Measurement(unsure.isEmpty(), unsure.isEmpty() ? null : String.join(" ", unsure), left, right,
+                arLeft, arRight, scale, screw.fit().circle(), faces[0], faces[1], axis, overview, diag.toString());
     }
 
     /** Cylinder axis height above the fixing screw (gravity up), mm. */
@@ -450,6 +480,11 @@ final class CylinderAnalyzer {
     static final int OUTER_RIM_TO_MM = 20;
     static final double OUTER_RIM_VIEW_M = 0.02;
     static final double OUTER_RIM_MIN_CONTRAST = 1.6;
+
+    /** A known length outside 5..150 mm. */
+    private static boolean outside(double mm) {
+        return Double.isFinite(mm) && (mm < 5 || mm > 150);
+    }
 
     private static boolean gated(double axisB, double[] screwB) {
         for (double b : screwB) if (axisB - b >= AXIS_ABOVE_MIN && axisB - b <= AXIS_ABOVE_MAX) return true;
@@ -554,7 +589,9 @@ final class CylinderAnalyzer {
         for (int i = 0; i < frames.size(); i++) {
             ScanFrame f = frames.get(i);
             boolean ok = true;
-            for (double[] p : new double[][]{screw, faces[0].center(), faces[1].center()}) {
+            for (double[] p : new double[][]{screw, faces[0] == null ? null : faces[0].center(),
+                    faces[1] == null ? null : faces[1].center()}) {
+                if (p == null) continue;
                 double[] q = f.project(p);
                 if (q == null || !f.inside(q[0], q[1], 10)) {
                     ok = false;

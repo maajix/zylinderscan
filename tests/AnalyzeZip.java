@@ -76,19 +76,25 @@ public final class AnalyzeZip {
                 : m.screw() == null ? null : m.screw().center();
         writeOverlay(frame, circles, axisPoint, m.axis(), describe(m), out);
         System.out.println("Overlay: " + out + " (Bild " + frame.index + ")");
-        System.exit(m.ok() ? 0 : 1);
+        // 0: sure values, 2: values with doubts, 1: no value.
+        System.exit(m.ok() ? 0 : Double.isFinite(m.leftMm()) || Double.isFinite(m.rightMm()) ? 2 : 1);
     }
 
     static List<String> describe(CylinderAnalyzer.Measurement m) {
         List<String> lines = new ArrayList<>();
-        if (!m.ok()) {
+        if (!Double.isFinite(m.leftMm()) && !Double.isFinite(m.rightMm())) {
             lines.add("Auswertung fehlgeschlagen: " + m.failure());
             return lines;
         }
-        lines.add(String.format(Locale.GERMANY, "Links: %.1f mm   Rechts: %.1f mm", m.leftMm(), m.rightMm()));
+        lines.add(String.format(Locale.GERMANY, "Links: %s mm   Rechts: %s mm", tenth(m.leftMm()), tenth(m.rightMm())));
+        if (!m.ok()) lines.add("Unsicher: " + m.failure());
         lines.add(String.format(Locale.GERMANY, "ARCore-Maßstab: links %.1f mm, rechts %.1f mm, Faktor %.4f",
                 m.arcoreLeftMm(), m.arcoreRightMm(), m.scale()));
         return lines;
+    }
+
+    private static String tenth(double mm) {
+        return Double.isFinite(mm) ? String.format(Locale.GERMANY, "%.2f", mm) : "–";
     }
 
     /** The frame with ScanFrame.index == wanted, else list position wanted, else the middle frame. */
