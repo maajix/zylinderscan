@@ -8,13 +8,15 @@ final class SweepTrackerTest {
         SyntheticScan.Scene scene = new SyntheticScan.Scene();
         SyntheticScan.Capture capture = new SyntheticScan.Capture();
         capture.frames = 120;
+        capture.azimuthFromDeg = -75;
+        capture.azimuthToDeg = 75;
 
-        // Full swing -70..+70 from the left, yaw zero at the front view (the tap): both sides done.
+        // Full swing -75..+75 from the left, yaw zero at the front view (the tap): both sides done.
         SweepTracker normal = run(scene, capture, false, 8.0, true);
         check(normal.complete(), "left to right with the tap reference reaches both sides: " + normal.left() + "/" + normal.right());
         check(normal.next() == 0, "nothing left to do");
 
-        // Without a tap reference the first pose (-70) is the zero: only the right side counts as reached.
+        // Without a tap reference the first pose (-75) is the zero: only the right side counts as reached.
         SweepTracker firstPose = run(scene, capture, false, 8.0, false);
         check(firstPose.right() >= 1 && firstPose.left() < 0.05, "first pose reference: right only");
         check(firstPose.next() == -1, "then it asks for the left side");
@@ -37,10 +39,10 @@ final class SweepTrackerTest {
         SweepTracker steps = new SweepTracker(Geo.v(0, 0, -1), Geo.v(0, 1, 0));
         long t = 1_000_000_000L;
         check(steps.update(view(0), Geo.v(0, 1, 0), t) && steps.next() == -1, "start: left");
-        for (int deg = 0; deg >= -62; deg -= 2) steps.update(view(deg), Geo.v(0, 1, 0), t += 100_000_000L);
+        for (int deg = 0; deg >= -72; deg -= 2) steps.update(view(deg), Geo.v(0, 1, 0), t += 100_000_000L);
         check(steps.left() >= 1 && steps.next() == 1, "left done: right next");
         check(steps.position() < 0.01, "camera glyph at the left end: " + steps.position());
-        for (int deg = -62; deg <= 62; deg += 2) steps.update(view(deg), Geo.v(0, 1, 0), t += 100_000_000L);
+        for (int deg = -72; deg <= 72; deg += 2) steps.update(view(deg), Geo.v(0, 1, 0), t += 100_000_000L);
         check(steps.complete() && steps.next() == 0, "right done: complete");
         check(!steps.tooFast(t), "20 deg/s is not too fast");
 
@@ -49,7 +51,7 @@ final class SweepTrackerTest {
         for (int deg = 0; deg <= 30; deg += 2) rightFirst.update(view(deg), Geo.v(0, 1, 0), t += 100_000_000L);
         check(rightFirst.next() == 1, "on the way right: right");
 
-        // 140 degrees in 2 s (70 deg/s) must ask to slow down.
+        // 150 degrees in 2 s (75 deg/s) must ask to slow down.
         List<SyntheticScan.Cam> cams = SyntheticScan.plan(scene, capture);
         double[] rsa = Geo.transpose(cams.get(0).rotation());
         double[] up = Geo.mul(rsa, Geo.v(0, 1, 0));

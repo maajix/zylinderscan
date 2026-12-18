@@ -3,19 +3,19 @@ package dev.zylinderscan;
 /** Checks the frame budget against swing paths at 30 fps (yaw only, no rendering). */
 final class FrameBudgetTest {
     public static void main(String[] args) {
-        // The real b13 test scan: left first and past the target to -72, back over the front, right to +60.
-        double[] seen = swing(new double[]{0, -72, 0, 62}, new double[]{6, 10, 7});
+        // Like the real b13 test scan: left first and past the target, back over the front, then right to the target.
+        double[] seen = swing(new double[]{0, -82, 0, 72}, new double[]{6, 10, 7});
         check(seen[1] >= SweepTracker.SIDE_TARGET_DEG - FrameBudget.YAW_BIN_DEG, "right side kept to " + seen[1]);
         check(seen[2] <= FrameBudget.SIDE_BINS && seen[3] <= FrameBudget.SIDE_BINS, "per side " + seen[2] + "/" + seen[3]);
         // Mirrored: right first and far past the target, then left.
-        double[] mirrored = swing(new double[]{0, 80, 0, -62}, new double[]{6, 10, 7});
+        double[] mirrored = swing(new double[]{0, 90, 0, -72}, new double[]{6, 10, 7});
         check(-mirrored[0] >= SweepTracker.SIDE_TARGET_DEG - FrameBudget.YAW_BIN_DEG, "left side kept to " + mirrored[0]);
         // Twice over both sides adds nothing.
-        double[] twice = swing(new double[]{0, -64, 64, -64, 64}, new double[]{8, 8, 8, 8});
+        double[] twice = swing(new double[]{0, -74, 74, -74, 74}, new double[]{8, 8, 8, 8});
         check(twice[4] <= FrameBudget.MAX_FRAMES, "total " + twice[4]);
         check(twice[4] >= 2 * FrameBudget.SIDE_BINS - 2, "every bin once: " + twice[4]);
         // Fast (30 deg/s): the 150 ms spacing thins the frames, both sides still get some.
-        double[] fast = swing(new double[]{0, -62, 62}, new double[]{30, 30});
+        double[] fast = swing(new double[]{0, -72, 72}, new double[]{30, 30});
         check(fast[2] >= 10 && fast[3] >= 10, "fast swing per side " + fast[2] + "/" + fast[3]);
         System.out.printf(java.util.Locale.ROOT, "FrameBudgetTest: ok (scan path: left to %.0f, right to %.0f, %d+%d frames)%n",
                 seen[0], seen[1], (int) seen[2], (int) seen[3]);

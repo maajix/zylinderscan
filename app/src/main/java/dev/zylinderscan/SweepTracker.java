@@ -14,11 +14,12 @@ final class SweepTracker {
     /**
      * Swing to each side of the tap view (degrees). Synthetic 1920 px scans with pose noise (0.03 deg, 0.2 mm, scale
      * 1.03; 6 seeds) were off by up to 1.35 mm at 40 degrees, 0.65 at 50, 0.60 at 60 and 0.55 at 70; real scans that
-     * reached only 32 degrees missed the rosette.
+     * reached only 32 degrees missed the rosette. b19: 70, because the capture ended the second side exactly at the
+     * target (a real b17 scan: left 72.4, right 60.1 degrees, right rosette covered 0.26 of its rim, under the 0.4 gate).
      */
-    static final double SIDE_TARGET_DEG = 60;
+    static final double SIDE_TARGET_DEG = 70;
     /** At the time limit each side needs this part of SIDE_TARGET_DEG (50 degrees) for an analysis. */
-    static final double ANALYSE_FRACTION = 50.0 / 60;
+    static final double ANALYSE_FRACTION = 50.0 / 70;
     private static final long SPEED_WINDOW_NS = 500_000_000L;
     private static final double FAST_DEG_PER_S = 25;
     private static final long SLOW_HINT_NS = 1_000_000_000L;
