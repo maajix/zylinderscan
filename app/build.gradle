@@ -10,8 +10,8 @@ android {
         applicationId 'dev.zylinderscan'
         minSdk 29
         targetSdk 35
-        versionCode 16
-        versionName '0.2-b16'
+        versionCode 17
+        versionName '0.2-b17'
     }
 
     buildTypes {
