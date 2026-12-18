@@ -532,19 +532,19 @@ final class ScanScreen {
     }
 
     /**
-     * Left and right stay in place; "Seiten tauschen" only moves the Innen/Außen badges. Values in whole millimetres,
-     * from .5 up (wholeMm); a side that was not found shows a dash.
+     * Left and right stay in place; "Seiten tauschen" only moves the Innen/Außen badges. Values in millimetres with two
+     * decimals (shownMm); a side that was not found shows a dash.
      */
     private void renderMeasured() {
-        String left = wholeMm(leftMm), right = wholeMm(rightMm);
+        String left = shownMm(leftMm), right = shownMm(rightMm);
         drawing.showMeasured(left, right, innerLeft, screwLabel(entry == null ? screwMm : entry.screwMm()));
         String inner = str(R.string.badge_inner);
         String outer = str(R.string.badge_outer);
         drawing.setContentDescription(activity.getString(R.string.drawing_description,
                 innerLeft ? inner : outer, left, innerLeft ? outer : inner, right));
-        // The total uses the shown (rounded) values so the numbers add up.
+        // The total adds the shown (two-decimal) values so the numbers add up.
         tableTotal.setText(Double.isFinite(leftMm) && Double.isFinite(rightMm)
-                ? activity.getString(R.string.value_mm, Long.toString(Math.round(leftMm) + Math.round(rightMm))) : "–");
+                ? activity.getString(R.string.value_mm, shownMm((Math.round(leftMm * 100) + Math.round(rightMm * 100)) / 100.0)) : "–");
         if (tableFit != null) sheetScroll.post(tableFit);
     }
 
@@ -1007,9 +1007,9 @@ final class ScanScreen {
         return format.format(mm);
     }
 
-    /** Whole millimetres, from .5 up (25.45 -> 25, 24.5 -> 25); a dash for no value. */
-    static String wholeMm(double mm) {
-        return Double.isFinite(mm) ? Long.toString(Math.round(mm)) : "–";
+    /** Millimetres with two decimals, German comma (34.694 -> "34,69", 38.2 -> "38,20"); a dash for no value. */
+    static String shownMm(double mm) {
+        return Double.isFinite(mm) ? String.format(Locale.GERMANY, "%.2f", mm) : "–";
     }
 
 }

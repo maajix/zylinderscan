@@ -277,7 +277,7 @@ final class HistoryScreen {
             String size = megabytes(e.bytes());
             if (e.measured()) {
                 String lengths = activity.getString(R.string.history_values,
-                        ScanScreen.wholeMm(e.leftMm()), ScanScreen.wholeMm(e.rightMm()));
+                        ScanScreen.shownMm(e.leftMm()), ScanScreen.shownMm(e.rightMm()));
                 boolean uncertain = e.failure() != null || !e.complete();
                 values.setText(uncertain ? activity.getString(R.string.history_uncertain, lengths) : lengths);
                 values.setTextColor(activity.getColor(uncertain ? R.color.ink_error : R.color.ink));
