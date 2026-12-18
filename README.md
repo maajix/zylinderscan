@@ -52,6 +52,8 @@ Prüfungen der Auswertung (`CylinderAnalyzer`, seit 0.2-b13): Ein Rosettenkreis 
 
 Posen und Achse (seit 0.2-b18): Vor der Auswertung verfeinert das Handy die ARCore-Posen offline (`PoseRefiner`, Bündelausgleich über Bildmerkmale; unter 80 Merkmalsspuren bleiben die ARCore-Posen). Die Auswertung dreht danach die Schwenkrichtung um bis zu ±15° (3°-Schritte) dorthin, wo runde Ränder am stärksten stimmen, misst mit der alten und der gedrehten Richtung und behält die, deren gefundene Achse besser zu ihr passt.
 
+Kappe (seit 0.2-b19): Trägt eine Rosette eine erhöhte Kappe beliebiger Form (etwa die ovale Notöffnung einer WC-Garnitur), misst die App bis zur Oberkante der Kappe. Dazu projiziert sie die Kanten aller Seitenbilder auf Ebenen 3–60 mm vor der Rosettenfläche (0,5-mm-Schritte); wo sich die Kanten von mindestens einem Drittel der Bilder treffen, liegt ein Umriss. Der äußerste Umriss, der quer mindestens 22 mm breit ist, gilt als Kappe, wenn er höchstens 16 mm vor der Fläche liegt; weiter außen ist er ein Knauf, und die Fläche bleibt. Schmalere Teile (Profilzylinder 17 mm, Flügel eines Drehknaufs) zählen nicht. Echter WC-Scan (Soll etwa 34/39 mm): rechts 38,27 statt 29,28 mm (Kappe 9,0 mm über der Stufe); die Demo-Schlösser und die Tür eines Kollegen bleiben unverändert, die synthetischen Szenarien mit 3 mm überstehendem Profilzylinder und Drehknauf ebenso.
+
 ## Tests mit JDK 17
 
 Komponentenprüfung der Pixelfunktionen:

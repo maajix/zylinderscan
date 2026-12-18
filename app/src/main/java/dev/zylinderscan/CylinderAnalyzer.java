@@ -467,6 +467,24 @@ final class CylinderAnalyzer {
             unsure.add(where + " hat der Beschlag eine Stufe oder Kappe: der Wert kann zu kurz sein.");
         }
 
+        // A cap on the rosette (a raised part of any outline, e.g. the oval emergency-release cap of a bathroom set) is
+        // the outer face. Edges of all side views, cast onto a plane beyond the face, meet in one outline only at the
+        // height of a real edge. The outermost wide outline (at least CAP_MIN_WIDTH_MM across, inside the rosette)
+        // counts as a cap when it lies at most CAP_MAX_MM out; a wide outline further out is a knob, and a narrow one a
+        // profile cylinder or a thumb turn: then the face stays.
+        long tCap = System.nanoTime();
+        if (CAP_SEARCH) {
+            for (int k = 0; k < 2; k++) {
+                if (plate[k] || faces[k] == null) continue;
+                double[] out = Geo.scale(axis, k == 0 ? -1 : 1);
+                double cap = capOffsetMm(frames, edges, sideUse.get(k), faces[k], out, k == 0 ? "left" : "right", diag);
+                if (cap > 0) faces[k] = new Circle3(Geo.add(faces[k].center(), Geo.scale(out, cap / 1000)), faces[k].normal(),
+                        faces[k].radius());
+            }
+        }
+
+        long capNs = System.nanoTime() - tCap;
+
         // Reference screw: below the cylinder axis by the gate, and of all such screws the one whose ARCore-scale head
         // size is closest to the entered diameter (other faceplate screws may be smaller or larger).
         double axisB = Double.NaN, plateLo = -1e9, plateHi = 1e9;
@@ -539,8 +557,9 @@ final class CylinderAnalyzer {
         diag.append(fmt(" | screwAxisDist=%.1fmm head=%.2fmm ratio=%.4f arcore=%.2f/%.2f", screwAxisDist * 1000,
                 2000 * screw.fit().circle().radius(), headRatio, arLeft, arRight));
         long tEnd = System.nanoTime();
-        diag.append(fmt(" | ms edges=%d screws=%d sweep=%d faces=%d refit=%d", (tEdges - tStart) / 1000000, (tScrews - tEdges) / 1000000,
-                (tSweep - tScrews) / 1000000, (tFaces - tSweep) / 1000000, (tEnd - tFaces) / 1000000));
+        diag.append(fmt(" | ms edges=%d screws=%d sweep=%d faces=%d refit=%d cap=%d", (tEdges - tStart) / 1000000,
+                (tScrews - tEdges) / 1000000, (tSweep - tScrews) / 1000000, (tFaces - tSweep) / 1000000, (tEnd - tFaces) / 1000000,
+                capNs / 1000000));
         if (headRatio < MIN_SCALE || headRatio > MAX_SCALE) {
             unsure.add(String.format(Locale.GERMAN, "Der Nullpunkt-Schraubenkopf misst %.1f mm statt %.1f mm: vermutlich die falsche Schraube. Tippe die Stulpschraube an.",
                     2000 * screw.fit().circle().radius(), screwDiameterMm));
@@ -577,6 +596,114 @@ final class CylinderAnalyzer {
     /** Both fittings sit on the parallel door faces. */
     static final double MAX_FACE_ANGLE_DEG = 3;
     /** Outer rim check: rims of the face's size from 6 to 20 mm further out, seen from frames 2 cm or more outside. */
+    static boolean CAP_SEARCH = true;
+    static final double CAP_FROM_MM = 3, CAP_TO_MM = 60, CAP_STEP_MM = 0.5, CAP_MAX_MM = 16, CAP_CELL_MM = 0.75;
+    static final double CAP_MIN_WIDTH_MM = 22;
+    static final int CAP_MIN_CELLS = 40;
+
+    /**
+     * Offset (mm, along out) of a cap on the face, or 0. Per plane offset d: every side view's edges inside the rosette
+     * are cast onto the plane; a cell counts when at least a third of the views (3 or more) have an edge in it.
+     */
+    private static double capOffsetMm(List<ScanFrame> frames, List<EdgeMap> edges, List<Integer> use, Circle3 face,
+            double[] out, String name, StringBuilder diag) {
+        double[] n = Geo.unit(out);
+        double[] e1 = Geo.unit(Geo.cross(n, Math.abs(n[0]) < 0.9 ? new double[]{1, 0, 0} : new double[]{0, 1, 0}));
+        double[] e2 = Geo.cross(n, e1);
+        double rMax = face.radius() * 1000 - 1;
+        int cells = (int) Math.ceil(2 * rMax / CAP_CELL_MM);
+        // Rays per view, once.
+        List<double[]> origins = new ArrayList<>();
+        List<double[][]> rays = new ArrayList<>();
+        for (int fi : use) {
+            ScanFrame f = frames.get(fi);
+            EdgeMap e = edges.get(fi);
+            double[] o = f.center();
+            if (Geo.dot(Geo.sub(o, face.center()), n) < 0.03) continue;
+            double[][] r = new double[e.count][];
+            for (int i = 0; i < e.count; i++) r[i] = f.ray(e.u[i], e.v[i]);
+            origins.add(o);
+            rays.add(r);
+        }
+        int views = origins.size();
+        if (views < 4) return 0;
+        int need = Math.max(3, (int) Math.ceil(views / 3.0));
+        int steps = (int) Math.round((CAP_TO_MM - CAP_FROM_MM) / CAP_STEP_MM) + 1;
+        double[] score = new double[steps], width = new double[steps];
+        java.util.stream.IntStream.range(0, steps).parallel().forEach(s -> {
+            double d = CAP_FROM_MM + s * CAP_STEP_MM;
+            double[] p = Geo.add(face.center(), Geo.scale(n, d / 1000));
+            int[] count = new int[cells * cells], last = new int[cells * cells];
+            java.util.Arrays.fill(last, -1);
+            for (int vi = 0; vi < views; vi++) {
+                double[] o = origins.get(vi);
+                double h = Geo.dot(Geo.sub(p, o), n);
+                for (double[] r : rays.get(vi)) {
+                    double dn = Geo.dot(r, n);
+                    if (dn > -1e-6) continue;
+                    double t = h / dn;
+                    if (t <= 0) continue;
+                    double[] x = Geo.sub(Geo.add(o, Geo.scale(r, t)), p);
+                    double a = Geo.dot(x, e1) * 1000, b = Geo.dot(x, e2) * 1000;
+                    if (a * a + b * b > rMax * rMax) continue;
+                    int ia = (int) ((a + rMax) / CAP_CELL_MM), ib = (int) ((b + rMax) / CAP_CELL_MM);
+                    if (ia < 0 || ib < 0 || ia >= cells || ib >= cells) continue;
+                    int c = ia * cells + ib;
+                    if (last[c] == vi) continue;
+                    last[c] = vi;
+                    count[c]++;
+                }
+            }
+            // Strong cells and the outline's width across its narrow direction (5 to 95 percent).
+            List<double[]> pts = new ArrayList<>();
+            for (int c = 0; c < count.length; c++) {
+                if (count[c] < need) continue;
+                pts.add(new double[]{(c / cells + 0.5) * CAP_CELL_MM - rMax, (c % cells + 0.5) * CAP_CELL_MM - rMax});
+            }
+            score[s] = pts.size();
+            width[s] = pts.size() < 3 ? 0 : narrowWidth(pts);
+        });
+        int outer = -1;
+        for (int s = 0; s < steps; s++) {
+            boolean peak = (s == 0 || score[s] >= score[s - 1]) && (s == steps - 1 || score[s] >= score[s + 1]);
+            if (peak && score[s] >= CAP_MIN_CELLS && width[s] >= CAP_MIN_WIDTH_MM) outer = s;
+        }
+        if (debug != null) {
+            StringBuilder sb = new StringBuilder("cap " + name + " views=" + views + " need=" + need);
+            for (int s = 0; s < steps; s += 2) sb.append(fmt(" %.0f:%d/%.0f", CAP_FROM_MM + s * CAP_STEP_MM, (int) score[s], width[s]));
+            debug.println(sb);
+        }
+        if (outer < 0) return 0;
+        double d = CAP_FROM_MM + outer * CAP_STEP_MM;
+        // Sub-step peak from the neighbours.
+        if (outer > 0 && outer < steps - 1) {
+            double l = score[outer - 1], m = score[outer], r = score[outer + 1], den = l - 2 * m + r;
+            if (den < 0) d += CAP_STEP_MM * 0.5 * (l - r) / den;
+        }
+        diag.append(fmt(" | %s cap %s at +%.1fmm (%d cells, width %.0fmm)", name, d <= CAP_MAX_MM ? "used" : "knob",
+                d, (int) score[outer], width[outer]));
+        return d <= CAP_MAX_MM ? d : 0;
+    }
+
+    /** Extent (mm) of the points across their principal direction, 5th to 95th percentile. */
+    private static double narrowWidth(List<double[]> pts) {
+        double ma = 0, mb = 0;
+        for (double[] q : pts) { ma += q[0]; mb += q[1]; }
+        ma /= pts.size();
+        mb /= pts.size();
+        double saa = 0, sab = 0, sbb = 0;
+        for (double[] q : pts) {
+            double a = q[0] - ma, b = q[1] - mb;
+            saa += a * a; sab += a * b; sbb += b * b;
+        }
+        double ang = 0.5 * Math.atan2(2 * sab, saa - sbb);
+        double ca = -Math.sin(ang), cb = Math.cos(ang);   // minor direction
+        double[] proj = new double[pts.size()];
+        for (int i = 0; i < proj.length; i++) proj[i] = (pts.get(i)[0] - ma) * ca + (pts.get(i)[1] - mb) * cb;
+        java.util.Arrays.sort(proj);
+        return proj[(int) (0.95 * (proj.length - 1))] - proj[(int) (0.05 * (proj.length - 1))];
+    }
+
     static final int OUTER_RIM_FROM_MM = 6;
     static final int OUTER_RIM_TO_MM = 20;
     static final double OUTER_RIM_VIEW_M = 0.02;
