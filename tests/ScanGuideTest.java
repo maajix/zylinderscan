@@ -46,6 +46,10 @@ public final class ScanGuideTest {
                 || !ScanGuide.sideways(new double[]{0.6, -0.5, 0.62}, new double[]{0.5, 0.8, 0.33}, up)) {
             throw new AssertionError("upright: image x along gravity; sideways: image y along gravity");
         }
+        if (ScanGuide.readingTurn(new double[]{0, 1, 0}, up) != 90
+                || ScanGuide.readingTurn(new double[]{0.1, -0.99, 0.05}, up) != -90) {
+            throw new AssertionError("reading turn: screen right pointing up turns the card clockwise");
+        }
     }
 
     /** Distance from the snapped head: the real demo tap (r 30.7 px, fx 1316, 9.2 mm) gives 0.197 m. */

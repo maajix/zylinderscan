@@ -43,6 +43,75 @@
         android:background="@color/camera_dim"
         android:visibility="gone" />
 
+    <!--
+        Held sideways (ScanScreen.setSideways): dims camera, ring and guide; the card is turned to read in landscape.
+        Below pill, message and controls (same elevation, earlier); it takes no touches.
+    -->
+    <FrameLayout
+        android:id="@+id/upright"
+        android:elevation="7dp"
+        android:outlineProvider="none"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/camera_dim"
+        android:importantForAccessibility="no"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/upright_card"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:accessibilityLiveRegion="assertive"
+            android:background="@drawable/bg_upright_card"
+            android:gravity="center_horizontal"
+            android:importantForAccessibility="yes"
+            android:orientation="vertical"
+            android:paddingStart="28dp"
+            android:paddingTop="24dp"
+            android:paddingEnd="28dp"
+            android:paddingBottom="24dp">
+
+            <FrameLayout
+                android:layout_width="88dp"
+                android:layout_height="88dp">
+
+                <ImageView
+                    android:id="@+id/upright_arrows"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_upright_arrows" />
+
+                <ImageView
+                    android:id="@+id/upright_phone"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_upright_phone" />
+            </FrameLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/hint_upright"
+                android:textColor="@color/on_glass"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center"
+                android:maxWidth="260dp"
+                android:text="@string/upright_detail"
+                android:textColor="@color/on_glass_muted"
+                android:textSize="15sp" />
+        </LinearLayout>
+    </FrameLayout>
+
     <LinearLayout
         android:id="@+id/pill"
         android:elevation="7dp"

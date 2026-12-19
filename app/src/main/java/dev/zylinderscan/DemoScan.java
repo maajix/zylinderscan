@@ -20,7 +20,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * adb shell am start -n dev.zylinderscan/.ScanActivity --ez demo true [--es demo_state result]
  * States: preparing, ready, editing, help, recording, fast, more, analysing, result, failure, partial, control,
  * history, history-empty, history-undo, history-clear, history-entry,
- * guide-tap, guide-high, guide-far, guide-ok, guide-edge (scan guide m12), guide-search, guide-estimated.
+ * guide-tap, guide-high, guide-far, guide-ok, guide-edge (scan guide m12), guide-search, guide-estimated,
+ * upright (held sideways while recording).
  */
 final class DemoScan {
     static final String EXTRA_DEMO = "demo";
@@ -104,6 +105,10 @@ final class DemoScan {
             }
             case "guide-edge" -> recording(new ScanScreen.Sweep(0.6f, 1, 0.2f, 0.6f, 1, 30, false, false), ScanGuide.Hint.CENTER,
                     -1.35f, 0.02f, 1);
+            case "upright" -> {
+                recording(new ScanScreen.Sweep(0.3f, 0.6f, 0, 0.2f, -1, 15, false, false), ScanGuide.Hint.UPRIGHT, 0, 0, 1);
+                screen.setSideways(true, 90);
+            }
             case "analysing" -> screen.showAnalysing(DEMO_FRAMES);
             case "result" -> showResult(true);
             case "failure" -> showResult(false);

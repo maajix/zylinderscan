@@ -453,6 +453,9 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
         private Measure lastMeasure;
         /** The phone is held sideways: hint UPRIGHT, and the recording takes no frames (ScanGuide.sideways). */
         private boolean sideways;
+        /** Last sideways state and card turn sent to the screen (ScanScreen.setSideways). */
+        private boolean shownSideways;
+        private int shownTurn;
         private long lastAimUpdate;
         private boolean aimFeaturesOn;
         private long aimSince;
@@ -534,6 +537,13 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
             if (ready) {
                 float[] cx = camera.getPose().getXAxis(), cy = camera.getPose().getYAxis();
                 sideways = ScanGuide.sideways(ScanGuide.toDouble(cx), ScanGuide.toDouble(cy), WORLD_UP);
+                int turn = ScanGuide.readingTurn(ScanGuide.toDouble(camera.getDisplayOrientedPose().getXAxis()), WORLD_UP);
+                if (sideways != shownSideways || (sideways && turn != shownTurn)) {
+                    shownSideways = sideways;
+                    shownTurn = turn;
+                    boolean held = sideways;
+                    runOnUiThread(() -> screen.setSideways(held, turn));
+                }
             }
             Measure measure = ready && lock != null && lock.getTrackingState() == TrackingState.TRACKING
                     ? measure(camera) : null;

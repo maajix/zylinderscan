@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Two clockwise arcs around ic_upright_phone; mirrored (scaleX -1) for the other turn. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="88dp" android:height="88dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFD60A" android:strokeWidth="2.4" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M6.25,13.75A20.5,20.5 0 0,1 34.25,6.25M29.11,6.75L34.25,6.25L32.11,1.55" />
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFD60A" android:strokeWidth="2.4" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M41.75,34.25A20.5,20.5 0 0,1 13.75,41.75M18.89,41.25L13.75,41.75L15.89,46.45" />
+</vector>

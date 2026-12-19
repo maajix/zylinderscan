@@ -69,6 +69,15 @@ final class ScanGuide {
      * scans of one door, the 4 held upright all measured (left 34.69-35.57 mm), of the 4 held sideways one failed
      * and one stayed uncertain.
      */
+    /**
+     * The rotation (degrees, clockwise on screen) that sets text upright for someone holding the phone sideways;
+     * the screen itself stays portrait (sensorPortrait). displayX: the screen's right direction (ARCore
+     * Camera.getDisplayOrientedPose()); up: world up. Turned counter-clockwise, the screen's right points up: +90.
+     */
+    static int readingTurn(double[] displayX, double[] up) {
+        return dot(displayX, up) >= 0 ? 90 : -90;
+    }
+
     static boolean sideways(double[] cameraX, double[] cameraY, double[] up) {
         double x = cameraX[0] * up[0] + cameraX[1] * up[1] + cameraX[2] * up[2];
         double y = cameraY[0] * up[0] + cameraY[1] * up[1] + cameraY[2] * up[2];

@@ -25,7 +25,10 @@ import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
 import android.text.style.TypefaceSpan;
 import android.util.TypedValue;
+import android.animation.ValueAnimator;
 import android.view.DisplayCutout;
+import android.view.HapticFeedbackConstants;
+import android.view.animation.PathInterpolator;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -168,6 +171,28 @@ final class ScanScreen {
     private double rightMm;
     private final HistoryScreen history;
     private final View historyButton;
+    /** Held sideways: dimmed camera with a card that asks to turn the phone upright (setSideways). */
+    private final View upright;
+    private final View uprightCard;
+    private final View uprightPhone;
+    private final View uprightArrows;
+    private static final long SIDEWAYS_SHOW_MS = 250;
+    private static final long SIDEWAYS_HIDE_MS = 150;
+    private static final long UPRIGHT_SPIN_MS = 2400;
+    private boolean sidewaysNow;
+    private boolean uprightShown;
+    private boolean uprightShowPending;
+    private boolean uprightHidePending;
+    private int uprightTurn = 90;
+    private ValueAnimator uprightSpin;
+    private final Runnable showUpright = () -> {
+        uprightShowPending = false;
+        revealUpright();
+    };
+    private final Runnable hideUpright = () -> {
+        uprightHidePending = false;
+        if (!sidewaysNow) concealUpright(true);
+    };
     private ScanHistory.Entry entry;
     private boolean fromHistory;
 
@@ -180,6 +205,10 @@ final class ScanScreen {
         dim = find(R.id.dim);
         backdrop = find(R.id.backdrop);
         pill = find(R.id.pill);
+        upright = find(R.id.upright);
+        uprightCard = find(R.id.upright_card);
+        uprightPhone = find(R.id.upright_phone);
+        uprightArrows = find(R.id.upright_arrows);
         pillDot = find(R.id.pill_dot);
         pillText = find(R.id.pill_text);
         stepDots = new View[]{find(R.id.pill_step1), find(R.id.pill_step2), find(R.id.pill_step3)};
@@ -647,6 +676,114 @@ final class ScanScreen {
         sheet.setVisibility(stage == Mode.RESULT ? View.VISIBLE : View.GONE);
         if (!camera) showMessage(null);
         if (stage != Mode.RESULT) closeControlImage();
+        syncUpright(camera);
+    }
+
+    /**
+     * The phone is held sideways (ScanGuide.sideways): the recording takes no frames, so the camera dims and a card
+     * asks to hold it upright. turn: the card's rotation so it reads in landscape (ScanGuide.readingTurn). Shown
+     * after SIDEWAYS_SHOW_MS and hidden after SIDEWAYS_HIDE_MS, so a swing past 45 degrees does not flash it.
+     */
+    void setSideways(boolean sideways, int turn) {
+        sidewaysNow = sideways;
+        if (sideways && turn != uprightTurn) {
+            uprightTurn = turn;
+            if (uprightShown) orientUpright();
+        }
+        syncUpright(cameraStage());
+    }
+
+    private boolean cameraStage() {
+        return mode == Mode.PREPARING || mode == Mode.READY || mode == Mode.STARTING || mode == Mode.RECORDING;
+    }
+
+    private void syncUpright(boolean camera) {
+        if (sidewaysNow && camera) {
+            if (uprightHidePending) {
+                upright.removeCallbacks(hideUpright);
+                uprightHidePending = false;
+            }
+            if (!uprightShown && !uprightShowPending) {
+                uprightShowPending = true;
+                upright.postDelayed(showUpright, SIDEWAYS_SHOW_MS);
+            }
+            return;
+        }
+        if (uprightShowPending) {
+            upright.removeCallbacks(showUpright);
+            uprightShowPending = false;
+        }
+        if (!uprightShown) return;
+        if (!camera) {
+            if (uprightHidePending) upright.removeCallbacks(hideUpright);
+            uprightHidePending = false;
+            concealUpright(false);
+        } else if (!uprightHidePending) {
+            uprightHidePending = true;
+            upright.postDelayed(hideUpright, SIDEWAYS_HIDE_MS);
+        }
+    }
+
+    private void revealUpright() {
+        if (uprightShown || !sidewaysNow || !cameraStage()) return;
+        uprightShown = true;
+        orientUpright();
+        upright.animate().cancel();
+        upright.setAlpha(0f);
+        upright.setVisibility(View.VISIBLE);
+        upright.animate().alpha(1f).setDuration(180).start();
+        uprightCard.setScaleX(0.94f);
+        uprightCard.setScaleY(0.94f);
+        uprightCard.animate().scaleX(1f).scaleY(1f).setDuration(220)
+                .setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f)).start();
+        // Frames are being skipped right now: a buzz in the hand, too.
+        if (mode == Mode.RECORDING) upright.performHapticFeedback(Build.VERSION.SDK_INT >= 30
+                ? HapticFeedbackConstants.REJECT : HapticFeedbackConstants.LONG_PRESS);
+    }
+
+    private void concealUpright(boolean animated) {
+        if (!uprightShown) return;
+        uprightShown = false;
+        stopUprightSpin();
+        upright.animate().cancel();
+        uprightCard.animate().cancel();
+        if (!animated) {
+            upright.setVisibility(View.GONE);
+            return;
+        }
+        upright.animate().alpha(0f).setDuration(150).withEndAction(() -> {
+            if (!uprightShown) upright.setVisibility(View.GONE);
+        }).start();
+    }
+
+    /** Card upright for someone holding the phone sideways; the phone icon turns the way the hand has to. */
+    private void orientUpright() {
+        uprightCard.setRotation(uprightTurn);
+        uprightArrows.setScaleX(uprightTurn > 0 ? 1 : -1);
+        stopUprightSpin();
+        uprightPhone.setAlpha(1f);
+        uprightPhone.setRotation(0);
+        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        // Starts as the phone is held (turned against the card), turns upright, rests, fades and starts over.
+        float from = -uprightTurn;
+        PathInterpolator ease = new PathInterpolator(0.2f, 0f, 0f, 1f);
+        uprightSpin = ValueAnimator.ofFloat(0f, 1f);
+        uprightSpin.setDuration(UPRIGHT_SPIN_MS);
+        uprightSpin.setRepeatCount(ValueAnimator.INFINITE);
+        uprightSpin.setInterpolator(null);
+        uprightSpin.addUpdateListener(a -> {
+            float t = (float) a.getAnimatedValue();
+            float turned = t < 0.2f ? 0 : t < 0.55f ? ease.getInterpolation((t - 0.2f) / 0.35f) : 1;
+            uprightPhone.setRotation(from * (1 - turned));
+            uprightPhone.setAlpha(t < 0.08f ? t / 0.08f : t > 0.9f ? (1 - t) / 0.1f : 1);
+        });
+        uprightSpin.start();
+    }
+
+    private void stopUprightSpin() {
+        if (uprightSpin == null) return;
+        uprightSpin.cancel();
+        uprightSpin = null;
     }
 
     private void showMessage(String text) {
