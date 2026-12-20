@@ -69,17 +69,81 @@ final class CylinderAnalyzer {
 
     /** Tap: the screw the user tapped becomes the zero point (null: the head closest to the entered size). */
     static Measurement analyze(List<ScanFrame> frames, double screwDiameterMm, List<double[]> points, Tap tap) {
+        return analyze(frames, screwDiameterMm, points, tap, null);
+    }
+
+    /**
+     * Prepared: the per-frame image work of prepare(), started before the pose refinement; used when it belongs to
+     * these frames' images, else (or when it failed) the work is done here.
+     */
+    static Measurement analyze(List<ScanFrame> frames, double screwDiameterMm, List<double[]> points, Tap tap,
+            java.util.concurrent.Future<Prepared> prepared) {
         StringBuilder diag = new StringBuilder();
         try {
-            return run(frames, screwDiameterMm, points, tap, diag);
+            return run(frames, screwDiameterMm, points, tap, diag, prepared);
         } catch (RuntimeException e) {
             return Measurement.failed("Auswertung fehlgeschlagen (" + e.getClass().getSimpleName() + ").",
                     diag + " exception=" + e);
         }
     }
 
+    /** Per-frame edges and screw candidates: they depend only on the images, not on the poses. */
+    static final class Prepared {
+        private final byte[][] images;
+        final EdgeMap[] edges;
+        final List<ScrewFinder.Candidate>[] candidates;
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private Prepared(List<ScanFrame> frames) {
+            int n = frames.size();
+            images = new byte[n][];
+            for (int i = 0; i < n; i++) images[i] = frames.get(i).gray;
+            edges = new EdgeMap[n];
+            candidates = new List[n];
+        }
+
+        /** Same images in the same order (the pose refinement keeps both and only replaces the poses). */
+        boolean matches(List<ScanFrame> frames) {
+            if (frames.size() != images.length) return false;
+            for (int i = 0; i < images.length; i++) if (frames.get(i).gray != images[i]) return false;
+            return true;
+        }
+    }
+
+    /** The per-frame image work of the analysis, on all cores. */
+    static Prepared prepare(List<ScanFrame> frames) {
+        List<ScanFrame> images = new ArrayList<>(frames);
+        Prepared p = new Prepared(images);
+        java.util.stream.IntStream.range(0, images.size()).parallel().forEach(i -> {
+            EdgeMap dense = EdgeMap.detect(images.get(i), 3f);
+            p.candidates[i] = ScrewFinder.detect(images.get(i), i, dense);
+            p.edges[i] = dense.subsample(24000);
+        });
+        return p;
+    }
+
+    /** prepare() in the background: the pose refinement leaves most cores idle. */
+    static java.util.concurrent.Future<Prepared> prepareAsync(List<ScanFrame> frames) {
+        List<ScanFrame> images = new ArrayList<>(frames);
+        return java.util.concurrent.CompletableFuture.supplyAsync(() -> prepare(images));
+    }
+
+    private static Prepared preparedFor(List<ScanFrame> frames, java.util.concurrent.Future<Prepared> prepared) {
+        if (prepared != null) {
+            try {
+                Prepared p = prepared.get();
+                if (p.matches(frames)) return p;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (java.util.concurrent.ExecutionException | RuntimeException e) {
+                // Recomputed below.
+            }
+        }
+        return prepare(frames);
+    }
+
     private static Measurement run(List<ScanFrame> frames, double screwDiameterMm, List<double[]> points, Tap tap,
-            StringBuilder diag) {
+            StringBuilder diag, java.util.concurrent.Future<Prepared> prepared) {
         if (frames.size() < 8) {
             return Measurement.failed("Zu wenige Bilder. Scanne erneut und schwenke langsam von einer Türseite zur anderen.", "");
         }
@@ -93,19 +157,10 @@ final class CylinderAnalyzer {
         if (g == null) return Measurement.failed("Der Scan enthält keine Schwerkraftrichtung.", "");
 
         long tStart = System.nanoTime();
-        // Per-frame edges and screw candidates are independent: use all cores.
-        int n = frames.size();
-        EdgeMap[] edgeArr = new EdgeMap[n];
-        @SuppressWarnings({"unchecked", "rawtypes"})
-        List<ScrewFinder.Candidate>[] candArr = new List[n];
-        final List<ScanFrame> images = frames;
-        java.util.stream.IntStream.range(0, n).parallel().forEach(i -> {
-            EdgeMap dense = EdgeMap.detect(images.get(i), 3f);
-            candArr[i] = ScrewFinder.detect(images.get(i), i, dense);
-            edgeArr[i] = dense.subsample(24000);
-        });
-        List<EdgeMap> edges = java.util.Arrays.asList(edgeArr);
-        List<List<ScrewFinder.Candidate>> candidates = java.util.Arrays.asList(candArr);
+        // Per-frame edges and screw candidates are independent: use all cores (or take them from the prepared run).
+        Prepared pre = preparedFor(frames, prepared);
+        List<EdgeMap> edges = java.util.Arrays.asList(pre.edges);
+        List<List<ScrewFinder.Candidate>> candidates = java.util.Arrays.asList(pre.candidates);
         int candidateCount = 0;
         for (List<ScrewFinder.Candidate> c : candidates) candidateCount += c.size();
         long tEdges = System.nanoTime();
@@ -150,15 +205,22 @@ final class CylinderAnalyzer {
         double[] base = mRaw;
         java.util.Map<Double, Double> tried = new java.util.HashMap<>();
         double bestAz = 0, bestScore = -1;
-        for (double az = -AZ_RANGE; az <= AZ_RANGE + 1e-9; az += AZ_STEP) {
-            double s = azimuthScore(frames, edges, screwRef, g, base, az, tried);
-            if (s > bestScore) { bestScore = s; bestAz = az; }
+        // The azimuths of one round do not depend on each other: score them together (the sweeps of all of them keep
+        // every core busy), then take them in order.
+        List<Double> grid = new ArrayList<>();
+        for (double az = -AZ_RANGE; az <= AZ_RANGE + 1e-9; az += AZ_STEP) grid.add(az);
+        double[] gridScores = azimuthScores(frames, edges, screwRef, g, base, grid, tried);
+        for (int i = 0; i < grid.size(); i++) {
+            double s = gridScores[i];
+            if (s > bestScore) { bestScore = s; bestAz = grid.get(i); }
         }
         for (double step : new double[]{AZ_STEP / 2, AZ_STEP / 4}) {
             double center = bestAz;
-            for (double az : new double[]{center - step, center + step}) {
-                double s = azimuthScore(frames, edges, screwRef, g, base, az, tried);
-                if (s > bestScore) { bestScore = s; bestAz = az; }
+            List<Double> pair = List.of(center - step, center + step);
+            double[] pairScores = azimuthScores(frames, edges, screwRef, g, base, pair, tried);
+            for (int i = 0; i < pair.size(); i++) {
+                double s = pairScores[i];
+                if (s > bestScore) { bestScore = s; bestAz = pair.get(i); }
             }
         }
         double zero = tried.getOrDefault(0.0, -1.0);
@@ -166,8 +228,19 @@ final class CylinderAnalyzer {
         if (Math.abs(bestAz) < 1e-6) return measure(frames, edges, screws, ref, screwRef, g, base, screwDiameterMm, tap, diag.append(search), tStart, tEdges);
         double[] turned = Geo.mul(Geo.axisAngle(g, Math.toRadians(bestAz)), base);
         StringBuilder diagKept = new StringBuilder(diag), diagTurned = new StringBuilder(diag);
-        Measurement kept = measure(frames, edges, screws, ref, screwRef, g, base, screwDiameterMm, tap, diagKept, tStart, tEdges);
-        Measurement turn = measure(frames, edges, screws, ref, screwRef, g, turned, screwDiameterMm, tap, diagTurned, tStart, tEdges);
+        Measurement kept, turn;
+        if (debug == null) {
+            // Independent: measure along the turned direction in the background meanwhile.
+            final List<EdgeMap> sweepEdges = edges;
+            final ScrewFit refFit = ref;
+            java.util.concurrent.CompletableFuture<Measurement> other = java.util.concurrent.CompletableFuture.supplyAsync(
+                    () -> measure(frames, sweepEdges, screws, refFit, screwRef, g, turned, screwDiameterMm, tap, diagTurned, tStart, tEdges));
+            kept = measure(frames, edges, screws, ref, screwRef, g, base, screwDiameterMm, tap, diagKept, tStart, tEdges);
+            turn = joined(other);
+        } else {
+            kept = measure(frames, edges, screws, ref, screwRef, g, base, screwDiameterMm, tap, diagKept, tStart, tEdges);
+            turn = measure(frames, edges, screws, ref, screwRef, g, turned, screwDiameterMm, tap, diagTurned, tStart, tEdges);
+        }
         double pKept = axisPenalty(kept, g, base), pTurn = axisPenalty(turn, g, turned);
         boolean useTurn = pTurn < pKept;
         if (debug != null) debug.printf(Locale.ROOT, "azsearch %+.2f gain %.3f penalty kept %.2f turned %.2f -> %s%n", bestAz,
@@ -178,6 +251,17 @@ final class CylinderAnalyzer {
         diag.append(useTurn ? diagTurned : diagKept);
         return new Measurement(m.ok(), m.failure(), m.leftMm(), m.rightMm(), m.arcoreLeftMm(), m.arcoreRightMm(), m.scale(),
                 m.screw(), m.leftFace(), m.rightFace(), m.axis(), m.overviewFrame(), m.diagnostics() + note);
+    }
+
+    /** The value of a background task; its own exception (not a wrapper) when it failed. */
+    private static <T> T joined(java.util.concurrent.CompletableFuture<T> task) {
+        try {
+            return task.join();
+        } catch (java.util.concurrent.CompletionException e) {
+            if (e.getCause() instanceof RuntimeException r) throw r;
+            if (e.getCause() instanceof Error err) throw err;
+            throw e;
+        }
     }
 
     /**
@@ -612,18 +696,40 @@ final class CylinderAnalyzer {
         double[] e2 = Geo.cross(n, e1);
         double rMax = face.radius() * 1000 - 1;
         int cells = (int) Math.ceil(2 * rMax / CAP_CELL_MM);
-        // Rays per view, once.
+        double nx = n[0], ny = n[1], nz = n[2];
+        double ax = e1[0], ay = e1[1], az = e1[2], bx = e2[0], by = e2[1], bz = e2[2];
+        // Rays per view, once, as ScanFrame.ray and Geo.dot written out (the same operations in the same order, so
+        // the same values, without temporary arrays); flat {x, y, z, dot(ray, n)}. Rays the plane test below would
+        // skip at every offset (it does not depend on the plane) are left out.
         List<double[]> origins = new ArrayList<>();
-        List<double[][]> rays = new ArrayList<>();
+        List<double[]> rays = new ArrayList<>();
         for (int fi : use) {
             ScanFrame f = frames.get(fi);
             EdgeMap e = edges.get(fi);
             double[] o = f.center();
             if (Geo.dot(Geo.sub(o, face.center()), n) < 0.03) continue;
-            double[][] r = new double[e.count][];
-            for (int i = 0; i < e.count; i++) r[i] = f.ray(e.u[i], e.v[i]);
+            double[] rm = f.rotation;
+            double cx = f.cx, cy = f.cy, fx = f.fx, fy = f.fy;
+            double[] r = new double[4 * e.count];
+            int k = 0;
+            for (int i = 0; i < e.count; i++) {
+                double x = (e.u[i] - cx) / fx, y = -(e.v[i] - cy) / fy, z = -1;
+                double d0 = rm[0] * x + rm[1] * y + rm[2] * z, d1 = rm[3] * x + rm[4] * y + rm[5] * z, d2 = rm[6] * x + rm[7] * y + rm[8] * z;
+                double len = Math.sqrt(d0 * d0 + d1 * d1 + d2 * d2);
+                if (!(len > 0)) throw new IllegalArgumentException("zero vector");
+                double inv = 1 / len;
+                d0 = d0 * inv;
+                d1 = d1 * inv;
+                d2 = d2 * inv;
+                double dn = d0 * nx + d1 * ny + d2 * nz;
+                if (dn > -1e-6) continue;
+                r[k++] = d0;
+                r[k++] = d1;
+                r[k++] = d2;
+                r[k++] = dn;
+            }
             origins.add(o);
-            rays.add(r);
+            rays.add(java.util.Arrays.copyOf(r, k));
         }
         int views = origins.size();
         if (views < 4) return 0;
@@ -633,18 +739,20 @@ final class CylinderAnalyzer {
         java.util.stream.IntStream.range(0, steps).parallel().forEach(s -> {
             double d = CAP_FROM_MM + s * CAP_STEP_MM;
             double[] p = Geo.add(face.center(), Geo.scale(n, d / 1000));
+            double px = p[0], py = p[1], pz = p[2];
             int[] count = new int[cells * cells], last = new int[cells * cells];
             java.util.Arrays.fill(last, -1);
             for (int vi = 0; vi < views; vi++) {
                 double[] o = origins.get(vi);
+                double ox = o[0], oy = o[1], oz = o[2];
                 double h = Geo.dot(Geo.sub(p, o), n);
-                for (double[] r : rays.get(vi)) {
-                    double dn = Geo.dot(r, n);
-                    if (dn > -1e-6) continue;
-                    double t = h / dn;
+                double[] r = rays.get(vi);
+                for (int k = 0; k < r.length; k += 4) {
+                    double t = h / r[k + 3];
                     if (t <= 0) continue;
-                    double[] x = Geo.sub(Geo.add(o, Geo.scale(r, t)), p);
-                    double a = Geo.dot(x, e1) * 1000, b = Geo.dot(x, e2) * 1000;
+                    // Geo.sub(Geo.add(o, Geo.scale(ray, t)), p) and Geo.dot written out.
+                    double x0 = ox + r[k] * t - px, x1 = oy + r[k + 1] * t - py, x2 = oz + r[k + 2] * t - pz;
+                    double a = (x0 * ax + x1 * ay + x2 * az) * 1000, b = (x0 * bx + x1 * by + x2 * bz) * 1000;
                     if (a * a + b * b > rMax * rMax) continue;
                     int ia = (int) ((a + rMax) / CAP_CELL_MM), ib = (int) ((b + rMax) / CAP_CELL_MM);
                     if (ia < 0 || ib < 0 || ia >= cells || ib >= cells) continue;
@@ -850,12 +958,34 @@ final class CylinderAnalyzer {
     static double AZ_RANGE = 15, AZ_STEP = 3;
     static int AZ_EDGES = 1500;
 
+    /**
+     * azimuthTotal per azimuth, cached by azimuth (rounded to 0.001 degrees); the uncached ones are computed in
+     * parallel and cached in order.
+     */
+    private static double[] azimuthScores(List<ScanFrame> frames, List<EdgeMap> edges, double[] screw, double[] g,
+            double[] m, List<Double> azs, java.util.Map<Double, Double> cache) {
+        List<Double> todo = new ArrayList<>();
+        java.util.Set<Double> queued = new java.util.HashSet<>();
+        for (double az : azs) {
+            double key = azimuthKey(az);
+            if (!cache.containsKey(key) && queued.add(key)) todo.add(az);
+        }
+        double[] fresh = new double[todo.size()];
+        java.util.stream.IntStream.range(0, todo.size()).parallel()
+                .forEach(j -> fresh[j] = azimuthTotal(frames, edges, screw, g, m, todo.get(j)));
+        for (int j = 0; j < todo.size(); j++) cache.put(azimuthKey(todo.get(j)), fresh[j]);
+        double[] out = new double[azs.size()];
+        for (int i = 0; i < out.length; i++) out[i] = cache.get(azimuthKey(azs.get(i)));
+        return out;
+    }
+
+    private static double azimuthKey(double az) {
+        return Math.round(az * 1000) / 1000.0;
+    }
+
     /** Sum over both sides of the strongest rosette rim peak with the initial axis turned by az about gravity. */
-    private static double azimuthScore(List<ScanFrame> frames, List<EdgeMap> edges, double[] screw, double[] g,
-            double[] m, double az, java.util.Map<Double, Double> cache) {
-        double key = Math.round(az * 1000) / 1000.0;
-        Double hit = cache.get(key);
-        if (hit != null) return hit;
+    private static double azimuthTotal(List<ScanFrame> frames, List<EdgeMap> edges, double[] screw, double[] g,
+            double[] m, double az) {
         double[] mm = Geo.mul(Geo.axisAngle(g, Math.toRadians(az)), m);
         double[] n0 = Geo.unit(Geo.cross(g, mm));
         double[] m0 = Geo.unit(Geo.cross(n0, g));
@@ -868,7 +998,6 @@ final class CylinderAnalyzer {
             for (RosetteFinder.Peak p : RosetteFinder.sweep(frames, edges, use, screw, n0, up0, m0, side, AZ_EDGES)) best = Math.max(best, p.score());
             total += best;
         }
-        cache.put(key, total);
         return total;
     }
 
