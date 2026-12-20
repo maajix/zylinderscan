@@ -51,53 +51,114 @@ final class RosetteFinder {
         return out;
     }
 
+    /** Values per sweep row: camera offset (n, b, c) in mm, ray (n, b, c), tangent-offset ray (n, b, c). */
+    private static final int ROW = 9;
+
     static List<Peak> sweep(List<ScanFrame> frames, List<EdgeMap> edges, List<Integer> use,
             double[] screw, double[] n0, double[] up0, double[] m0, int side, int maxEdgesPerFrame) {
         // Per edge: camera offset and ray components in (n, b, c), plus the ray one pixel along the edge tangent.
-        List<double[]> rows = new ArrayList<>();
+        // Rays as ScanFrame.ray and dot products as Geo.dot, written out without a temporary array per edge (the same
+        // operations in the same order, so the same values); the tangent ray only for the edges the stride keeps.
+        double na = n0[0], nb0 = n0[1], nc0 = n0[2], ua = up0[0], ub0 = up0[1], uc0 = up0[2], ma = m0[0], mb = m0[1], mc = m0[2];
+        double sMid = side * 0.5 * (S_MIN + S_MAX);
+        double margin = R_MAX + 10;
+        double[] rows = new double[ROW * 4096];
+        int nRows = 0;
+        int[] mine = new int[256];
+        double[] mineD = new double[3 * 256];
         for (int fi : use) {
             ScanFrame f = frames.get(fi);
             EdgeMap e = edges.get(fi);
             double[] co = Geo.sub(f.center(), screw);
             double on = Geo.dot(co, n0) * 1000, ob = Geo.dot(co, up0) * 1000, oc = Geo.dot(co, m0) * 1000;
-            double sMid = side * 0.5 * (S_MIN + S_MAX);
-            double margin = R_MAX + 10;
-            List<double[]> mine = new ArrayList<>();
+            double[] rm = f.rotation;
+            double cx = f.cx, cy = f.cy, fx = f.fx, fy = f.fy;
+            if (mine.length < e.count) {
+                mine = new int[e.count];
+                mineD = new double[3 * e.count];
+            }
+            int count = 0;
             for (int i = 0; i < e.count; i++) {
-                double[] d = f.ray(e.u[i], e.v[i]);
-                double dn = Geo.dot(d, n0), db = Geo.dot(d, up0), dc = Geo.dot(d, m0);
+                double x = (e.u[i] - cx) / fx, y = -(e.v[i] - cy) / fy, z = -1;
+                double d0 = rm[0] * x + rm[1] * y + rm[2] * z, d1 = rm[3] * x + rm[4] * y + rm[5] * z, d2 = rm[6] * x + rm[7] * y + rm[8] * z;
+                double len = Math.sqrt(d0 * d0 + d1 * d1 + d2 * d2);
+                if (!(len > 0)) throw new IllegalArgumentException("zero vector");
+                double inv = 1 / len;
+                d0 = d0 * inv;
+                d1 = d1 * inv;
+                d2 = d2 * inv;
+                double dn = d0 * na + d1 * nb0 + d2 * nc0, db = d0 * ua + d1 * ub0 + d2 * uc0, dc = d0 * ma + d1 * mb + d2 * mc;
                 if (side * dn >= -1e-3) continue;
                 double t = (sMid - on) / dn;
                 double b = ob + t * db, c = oc + t * dc;
                 if (b < B_MIN - margin || b > B_MAX + margin || c < C_MIN - margin || c > C_MAX + margin) continue;
-                double[] d2 = f.ray(e.u[i] - e.ny[i], e.v[i] + e.nx[i]);
-                mine.add(new double[]{on, ob, oc, dn, db, dc, Geo.dot(d2, n0), Geo.dot(d2, up0), Geo.dot(d2, m0)});
+                mine[count] = i;
+                mineD[3 * count] = dn;
+                mineD[3 * count + 1] = db;
+                mineD[3 * count + 2] = dc;
+                count++;
             }
-            int stride = Math.max(1, (int) Math.ceil((double) mine.size() / maxEdgesPerFrame));
-            for (int i = 0; i < mine.size(); i += stride) rows.add(mine.get(i));
+            int stride = Math.max(1, (int) Math.ceil((double) count / maxEdgesPerFrame));
+            for (int k = 0; k < count; k += stride) {
+                int i = mine[k];
+                float tu = e.u[i] - e.ny[i], tv = e.v[i] + e.nx[i];
+                double x = (tu - cx) / fx, y = -(tv - cy) / fy, z = -1;
+                double d0 = rm[0] * x + rm[1] * y + rm[2] * z, d1 = rm[3] * x + rm[4] * y + rm[5] * z, d2 = rm[6] * x + rm[7] * y + rm[8] * z;
+                double len = Math.sqrt(d0 * d0 + d1 * d1 + d2 * d2);
+                if (!(len > 0)) throw new IllegalArgumentException("zero vector");
+                double inv = 1 / len;
+                d0 = d0 * inv;
+                d1 = d1 * inv;
+                d2 = d2 * inv;
+                if (rows.length < ROW * (nRows + 1)) rows = java.util.Arrays.copyOf(rows, 2 * rows.length);
+                int o = ROW * nRows++;
+                rows[o] = on;
+                rows[o + 1] = ob;
+                rows[o + 2] = oc;
+                rows[o + 3] = mineD[3 * k];
+                rows[o + 4] = mineD[3 * k + 1];
+                rows[o + 5] = mineD[3 * k + 2];
+                rows[o + 6] = d0 * na + d1 * nb0 + d2 * nc0;
+                rows[o + 7] = d0 * ua + d1 * ub0 + d2 * uc0;
+                rows[o + 8] = d0 * ma + d1 * mb + d2 * mc;
+            }
         }
         int nb = (int) Math.ceil((B_MAX - B_MIN) / CELL), nc = (int) Math.ceil((C_MAX - C_MIN) / CELL);
         int nr = R_MAX - R_MIN + 1;
         int steps = (int) Math.round((S_MAX - S_MIN) / S_STEP) + 1;
-        // Sweep positions are independent: run them in parallel, each with its own accumulator.
+        final double[] all = rows;
+        final int total = nRows;
+        // Sweep positions are independent: run them in parallel, each thread with its own accumulator.
         List<List<Peak>> perStep = java.util.stream.IntStream.range(0, steps).parallel()
-                .mapToObj(k -> votesAt(side * (S_MIN + k * S_STEP), rows, nb, nc, nr))
+                .mapToObj(k -> votesAt(side * (S_MIN + k * S_STEP), all, total, nb, nc, nr))
                 .collect(java.util.stream.Collectors.toList());
         List<Peak> peaks = new ArrayList<>();
         for (List<Peak> l : perStep) peaks.addAll(l);
         return peaks;
     }
 
+    /** Per thread: votes [radius][cell], best vote and radius per cell, 3x3 box; reused over the sweep positions. */
+    private static final ThreadLocal<int[][]> SCRATCH = new ThreadLocal<>();
+
     /** Circle votes on the plane at axial offset s; up to five strongest peaks. */
-    private static List<Peak> votesAt(double s, List<double[]> rows, int nb, int nc, int nr) {
-        int[] acc = new int[nr * nb * nc];
-        for (double[] p : rows) {
-            double t = (s - p[0]) / p[3];
+    private static List<Peak> votesAt(double s, double[] rows, int nRows, int nb, int nc, int nr) {
+        int cells = nb * nc;
+        int[][] scratch = SCRATCH.get();
+        if (scratch == null || scratch[0].length != nr * cells) {
+            scratch = new int[][]{new int[nr * cells], new int[cells], new int[cells], new int[cells]};
+            SCRATCH.set(scratch);
+        }
+        int[] acc = scratch[0], best = scratch[1], bestR = scratch[2], box = scratch[3];
+        java.util.Arrays.fill(acc, 0);
+        java.util.Arrays.fill(best, 0);
+        java.util.Arrays.fill(bestR, 0);
+        for (int k = 0, o = 0; k < nRows; k++, o += ROW) {
+            double t = (s - rows[o]) / rows[o + 3];
             if (t <= 0) continue;
-            double b = p[1] + t * p[4], c = p[2] + t * p[5];
-            double t2 = (s - p[0]) / p[6];
+            double b = rows[o + 1] + t * rows[o + 4], c = rows[o + 2] + t * rows[o + 5];
+            double t2 = (s - rows[o]) / rows[o + 6];
             if (t2 <= 0) continue;
-            double b2 = p[1] + t2 * p[7], c2 = p[2] + t2 * p[8];
+            double b2 = rows[o + 1] + t2 * rows[o + 7], c2 = rows[o + 2] + t2 * rows[o + 8];
             double tb = b2 - b, tc = c2 - c, tl = Math.hypot(tb, tc);
             if (tl < 1e-9) continue;
             double ub = -tc / tl, uc = tb / tl;
@@ -112,8 +173,6 @@ final class RosetteFinder {
             }
         }
         // Best radius per cell (radius bins smoothed over +-1), then 3x3 box in (b, c).
-        int[] best = new int[nb * nc];
-        int[] bestR = new int[nb * nc];
         for (int ib = 0; ib < nb; ib++) {
             for (int ic = 0; ic < nc; ic++) {
                 int cell = ib * nc + ic;
@@ -128,7 +187,6 @@ final class RosetteFinder {
                 }
             }
         }
-        int[] box = new int[nb * nc];
         for (int ib = 1; ib < nb - 1; ib++) {
             for (int ic = 1; ic < nc - 1; ic++) {
                 int sum = 0;

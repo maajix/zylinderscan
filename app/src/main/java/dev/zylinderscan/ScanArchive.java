@@ -579,6 +579,8 @@ final class ScanArchive {
     private CylinderAnalyzer.Measurement analyze() {
         try {
             long start = SystemClock.elapsedRealtime();
+            // Edges and screw candidates need only the images: found on the cores the pose refinement leaves idle.
+            java.util.concurrent.Future<CylinderAnalyzer.Prepared> prepared = CylinderAnalyzer.prepareAsync(analysisFrames);
             PoseRefiner.Result poses;
             try {
                 poses = PoseRefiner.refine(analysisFrames);
@@ -588,7 +590,7 @@ final class ScanArchive {
             }
             long refineMs = SystemClock.elapsedRealtime() - start;
             posedFrames = poses.frames();
-            CylinderAnalyzer.Measurement measurement = CylinderAnalyzer.analyze(poses.frames(), diameterMm, poses.points(), tapRay());
+            CylinderAnalyzer.Measurement measurement = CylinderAnalyzer.analyze(poses.frames(), diameterMm, poses.points(), tapRay(), prepared);
             analysisMs = SystemClock.elapsedRealtime() - start;
             Log.i(TAG, "Analysis took " + analysisMs + " ms (poses " + refineMs + " ms) for " + analysisFrames.size() + " frames; " + poses.note());
             if (measurement != null) {

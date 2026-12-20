@@ -69,11 +69,10 @@ final class PoseRefiner {
         int n = frames.size();
         if (n < 6) return new Result(frames, false, "poses: too few frames");
         Features[] feats = new Features[n];
+        // Corners of one frame depend on its image only: all frames at once.
+        java.util.stream.IntStream.range(0, n).parallel().forEach(i -> feats[i] = detect(frames.get(i)));
         int featTotal = 0;
-        for (int i = 0; i < n; i++) {
-            feats[i] = detect(frames.get(i));
-            featTotal += feats[i].size();
-        }
+        for (int i = 0; i < n; i++) featTotal += feats[i].size();
         long t1 = System.nanoTime();
         // Union-find over (frame, feature) nodes.
         int[] offset = new int[n + 1];
@@ -218,7 +217,9 @@ final class PoseRefiner {
                         + (f.gray[i + f.width + 1] & 0xff)) * 0.25f;
             }
         }
-        float[] smooth = box(box(img, w, h), w, h);
+        // Box filters run in place with one scratch row buffer (same sums as a fresh array per pass).
+        float[] tmp = new float[w * h];
+        float[] smooth = box(box(img, w, h, tmp), w, h, tmp);
         // Shi-Tomasi score: smaller eigenvalue of the structure tensor over 5 x 5.
         float[] gxx = new float[w * h], gyy = new float[w * h], gxy = new float[w * h];
         for (int y = 1; y < h - 1; y++) {
@@ -230,10 +231,10 @@ final class PoseRefiner {
                 gxy[i] = gx * gy;
             }
         }
-        gxx = box(box(gxx, w, h), w, h);
-        gyy = box(box(gyy, w, h), w, h);
-        gxy = box(box(gxy, w, h), w, h);
-        float[] score = new float[w * h];
+        gxx = box(box(gxx, w, h, tmp), w, h, tmp);
+        gyy = box(box(gyy, w, h, tmp), w, h, tmp);
+        gxy = box(box(gxy, w, h, tmp), w, h, tmp);
+        float[] score = tmp;
         float max = 0;
         for (int i = 0; i < score.length; i++) {
             float a = gxx[i], c = gyy[i], b = gxy[i];
@@ -286,9 +287,9 @@ final class PoseRefiner {
         return Math.abs(d) < 1e-9 ? 0 : Math.max(-0.5, Math.min(0.5, 0.5 * (l - r) / d));
     }
 
-    /** 3 x 3 box filter (separable), edges clamped. */
-    private static float[] box(float[] src, int w, int h) {
-        float[] tmp = new float[w * h], out = new float[w * h];
+    /** 3 x 3 box filter (separable), edges clamped; in place in src, tmp is scratch of the same size. */
+    private static float[] box(float[] src, int w, int h, float[] tmp) {
+        float[] out = src;
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {
                 int l = Math.max(0, x - 1), r = Math.min(w - 1, x + 1);
@@ -626,39 +627,65 @@ final class PoseRefiner {
     /**
      * Levenberg-Marquardt over all camera poses (rotation update on the right, centre) and points with Huber weights;
      * points are eliminated by the Schur complement, so the solve is 6n x 6n. Returns {iterations, robust rms}.
+     * Work arrays are reused per observation and the camera-point blocks live in arrays instead of maps; every sum keeps
+     * its terms and their order, so the result is the same as with a fresh array per step.
      */
     private static double[] adjust(List<ScanFrame> frames, double[][] rot, double[][] cen, double[][] prior,
             double[][] rot0, List<double[]> pts, List<int[][]> tracks, List<double[][]> obs, boolean fixPoses) {
         int n = rot.length, m = pts.size(), dim = 6 * n;
         double lambda = 1e-3;
         double cost = cost(frames, rot, cen, prior, rot0, pts, tracks, obs);
+        double[][] dp = new double[2][3], jw = new double[2][3], jc = new double[2][3], jx = new double[2][3];
+        double[][] px = new double[3][3], jcam = new double[2][6];
+        double[] p = new double[3], r = new double[2];
+        double[][] rts = new double[n][];
         int it;
         for (it = 0; it < 30; it++) {
             double[][] s = new double[dim][dim];
             double[] g = new double[dim];
             double[][][] vInv = new double[m][][];
             double[][] gp = new double[m][];
-            List<Map<Integer, double[][]>> wBlocks = new ArrayList<>(m);
+            // Per point: the frames of its blocks in first-seen order and the 6x3 blocks W (camera x point), 18 each.
+            int[][] wFrames = new int[m][], wSeq = new int[m][];
+            double[][] wVals = new double[m][];
+            for (int i = 0; i < n; i++) rts[i] = Geo.transpose(rot[i]);
             for (int k = 0; k < m; k++) {
                 double[][] v = new double[3][3];
                 double[] gpk = new double[3];
-                Map<Integer, double[][]> wk = new HashMap<>();
-                for (int q = 0; q < tracks.get(k).length; q++) {
-                    int i = tracks.get(k)[q][0];
+                int[][] trk = tracks.get(k);
+                int[] wf = new int[trk.length], seq = new int[trk.length];
+                double[] wb = new double[18 * trk.length];
+                int cnt = 0, nseq = 0;
+                double[] xk = pts.get(k);
+                for (int q = 0; q < trk.length; q++) {
+                    int i = trk[q][0];
                     ScanFrame f = frames.get(i);
-                    double[] p = camPoint(rot[i], cen[i], pts.get(k));
+                    camPoint(rot[i], cen[i], xk, p);
                     if (p[2] >= -1e-4) continue;
                     double iz = 1 / p[2];
                     double u = f.cx - f.fx * p[0] * iz, vv = f.cy + f.fy * p[1] * iz;
-                    double[] r = {u - obs.get(k)[q][0], vv - obs.get(k)[q][1]};
+                    r[0] = u - obs.get(k)[q][0];
+                    r[1] = vv - obs.get(k)[q][1];
                     double norm = Math.hypot(r[0], r[1]);
                     double w = norm <= HUBER_PX ? 1 : HUBER_PX / norm;
                     // d(u,v)/dp
-                    double[][] dp = {{-f.fx * iz, 0, f.fx * p[0] * iz * iz}, {0, f.fy * iz, -f.fy * p[1] * iz * iz}};
+                    dp[0][0] = -f.fx * iz;
+                    dp[0][1] = 0;
+                    dp[0][2] = f.fx * p[0] * iz * iz;
+                    dp[1][0] = 0;
+                    dp[1][1] = f.fy * iz;
+                    dp[1][2] = -f.fy * p[1] * iz * iz;
                     // dp/dw = [p]x, dp/dc = -R^T, dp/dX = R^T
-                    double[][] jw = new double[2][3], jc = new double[2][3], jx = new double[2][3];
-                    double[] rt = Geo.transpose(rot[i]);
-                    double[][] px = {{0, -p[2], p[1]}, {p[2], 0, -p[0]}, {-p[1], p[0], 0}};
+                    double[] rt = rts[i];
+                    px[0][0] = 0;
+                    px[0][1] = -p[2];
+                    px[0][2] = p[1];
+                    px[1][0] = p[2];
+                    px[1][1] = 0;
+                    px[1][2] = -p[0];
+                    px[2][0] = -p[1];
+                    px[2][1] = p[0];
+                    px[2][2] = 0;
                     for (int a = 0; a < 2; a++) {
                         for (int c = 0; c < 3; c++) {
                             double sw = 0, sx = 0;
@@ -671,29 +698,35 @@ final class PoseRefiner {
                             jc[a][c] = -sx;
                         }
                     }
-                    double[][] jcam = new double[2][6];
                     for (int a = 0; a < 2; a++) {
                         System.arraycopy(jw[a], 0, jcam[a], 0, 3);
                         System.arraycopy(jc[a], 0, jcam[a], 3, 3);
                     }
                     int o = 6 * i;
                     for (int a = 0; a < 6; a++) {
-                        for (int b = 0; b < 6; b++) s[o + a][o + b] += w * (jcam[0][a] * jcam[0][b] + jcam[1][a] * jcam[1][b]);
+                        double[] sRow = s[o + a];
+                        for (int b = 0; b < 6; b++) sRow[o + b] += w * (jcam[0][a] * jcam[0][b] + jcam[1][a] * jcam[1][b]);
                         g[o + a] += w * (jcam[0][a] * r[0] + jcam[1][a] * r[1]);
                     }
                     for (int a = 0; a < 3; a++) {
                         for (int b = 0; b < 3; b++) v[a][b] += w * (jx[0][a] * jx[0][b] + jx[1][a] * jx[1][b]);
                         gpk[a] += w * (jx[0][a] * r[0] + jx[1][a] * r[1]);
                     }
-                    double[][] wb = wk.computeIfAbsent(i, z -> new double[6][3]);
+                    seq[nseq++] = i;
+                    int slot = -1;
+                    for (int z = 0; z < cnt; z++) if (wf[z] == i) { slot = z; break; }
+                    if (slot < 0) wf[slot = cnt++] = i;
+                    int base = 18 * slot;
                     for (int a = 0; a < 6; a++) {
-                        for (int b = 0; b < 3; b++) wb[a][b] += w * (jcam[0][a] * jx[0][b] + jcam[1][a] * jx[1][b]);
+                        for (int b = 0; b < 3; b++) wb[base + 3 * a + b] += w * (jcam[0][a] * jx[0][b] + jcam[1][a] * jx[1][b]);
                     }
                 }
                 for (int a = 0; a < 3; a++) v[a][a] += 1e-9 + lambda * v[a][a];
                 vInv[k] = inv3(v);
                 gp[k] = gpk;
-                wBlocks.add(wk);
+                wFrames[k] = cnt == wf.length ? wf : Arrays.copyOf(wf, cnt);
+                wSeq[k] = nseq == seq.length ? seq : Arrays.copyOf(seq, nseq);
+                wVals[k] = wb;
             }
             // Priors: centre to ARCore (PRIOR_POS_M), rotation to ARCore (PRIOR_ROT_RAD), in pixel-equivalent units.
             for (int i = 0; i < n; i++) {
@@ -712,29 +745,41 @@ final class PoseRefiner {
                 for (double[] row : s) Arrays.fill(row, 0);
                 for (int d = 0; d < dim; d++) s[d][d] = 1;
                 Arrays.fill(g, 0);
-                for (Map<Integer, double[][]> wk : wBlocks) wk.clear();
+                for (int k = 0; k < m; k++) wFrames[k] = wSeq[k] = new int[0];
             }
-            // Schur complement: S -= W V^-1 W^T, g -= W V^-1 gp.
+            // Schur complement: S -= W V^-1 W^T, g -= W V^-1 gp. Within one point every block of S and every entry of
+            // g gets one term, so the order of its frames does not matter; the points keep their order.
+            double[] wvk = new double[18 * 8];
             for (int k = 0; k < m; k++) {
-                Map<Integer, double[][]> wk = wBlocks.get(k);
-                Map<Integer, double[][]> wv = new HashMap<>();
-                for (Map.Entry<Integer, double[][]> en : wk.entrySet()) wv.put(en.getKey(), mul63x33(en.getValue(), vInv[k]));
-                for (Map.Entry<Integer, double[][]> ea : wv.entrySet()) {
-                    int oa = 6 * ea.getKey();
-                    double[][] a = ea.getValue();
-                    for (int r = 0; r < 6; r++) {
-                        double acc = 0;
-                        for (int c = 0; c < 3; c++) acc += a[r][c] * gp[k][c];
-                        g[oa + r] -= acc;
+                int[] wf = wFrames[k];
+                int cnt = wf.length;
+                double[] wb = wVals[k], vi = flat(vInv[k]), gpk = gp[k];
+                if (wvk.length < 18 * cnt) wvk = new double[18 * cnt];
+                for (int z = 0; z < cnt; z++) {
+                    int o = 18 * z;
+                    for (int rr = 0; rr < 6; rr++) {
+                        for (int c = 0; c < 3; c++) {
+                            wvk[o + 3 * rr + c] = wb[o + 3 * rr] * vi[c] + wb[o + 3 * rr + 1] * vi[3 + c] + wb[o + 3 * rr + 2] * vi[6 + c];
+                        }
                     }
-                    for (Map.Entry<Integer, double[][]> eb : wk.entrySet()) {
-                        int ob = 6 * eb.getKey();
-                        double[][] b = eb.getValue();
-                        for (int r = 0; r < 6; r++) {
+                }
+                for (int za = 0; za < cnt; za++) {
+                    int oa = 6 * wf[za], ao = 18 * za;
+                    for (int rr = 0; rr < 6; rr++) {
+                        double acc = 0;
+                        for (int c = 0; c < 3; c++) acc += wvk[ao + 3 * rr + c] * gpk[c];
+                        g[oa + rr] -= acc;
+                    }
+                    for (int zb = 0; zb < cnt; zb++) {
+                        int ob = 6 * wf[zb], bo = 18 * zb;
+                        for (int rr = 0; rr < 6; rr++) {
+                            double[] sRow = s[oa + rr];
+                            int ar = ao + 3 * rr;
                             for (int c = 0; c < 6; c++) {
+                                int bc = bo + 3 * c;
                                 double acc = 0;
-                                for (int z = 0; z < 3; z++) acc += a[r][z] * b[c][z];
-                                s[oa + r][ob + c] -= acc;
+                                for (int z = 0; z < 3; z++) acc += wvk[ar + z] * wb[bc + z];
+                                sRow[ob + c] -= acc;
                             }
                         }
                     }
@@ -752,12 +797,15 @@ final class PoseRefiner {
             List<double[]> ptsN = new ArrayList<>(m);
             for (int k = 0; k < m; k++) {
                 double[] rhs = gp[k].clone();
-                for (Map.Entry<Integer, double[][]> en : wBlocks.get(k).entrySet()) {
-                    int o = 6 * en.getKey();
-                    double[][] wb = en.getValue();
+                int[] wf = wFrames[k];
+                double[] wb = wVals[k];
+                // Several frames add to one entry here: in the order a HashMap<Integer, ...> filled in frame order
+                // iterates them, as before.
+                for (int z : hashOrder(wSeq[k], wf)) {
+                    int o = 6 * wf[z], base = 18 * z;
                     for (int b = 0; b < 3; b++) {
                         double acc = 0;
-                        for (int a = 0; a < 6; a++) acc += wb[a][b] * dx[o + a];
+                        for (int a = 0; a < 6; a++) acc += wb[base + 3 * a + b] * dx[o + a];
                         rhs[b] -= acc;
                     }
                 }
@@ -778,6 +826,32 @@ final class PoseRefiner {
             }
         }
         return new double[]{it, robustRms(frames, rot, cen, pts, tracks, obs)};
+    }
+
+    /**
+     * Slots (indices into frames) in the order a java.util.HashMap<Integer, ...> iterates its keys after
+     * computeIfAbsent was called with seq in order, as the blocks were collected before.
+     */
+    static int[] hashOrder(int[] seq, int[] frames) {
+        java.util.HashMap<Integer, Integer> map = new java.util.HashMap<>();
+        for (int key : seq) {
+            map.computeIfAbsent(key, kk -> {
+                for (int z = 0; z < frames.length; z++) if (frames[z] == kk) return z;
+                throw new IllegalStateException("frame without block");
+            });
+        }
+        int[] out = new int[map.size()];
+        int i = 0;
+        for (int slot : map.values()) out[i++] = slot;
+        return out;
+    }
+
+    /** camPoint without a temporary: out = R^T (x - c), the same operations as Geo.mulT(r, Geo.sub(x, c)). */
+    private static void camPoint(double[] r, double[] c, double[] x, double[] out) {
+        double d0 = x[0] - c[0], d1 = x[1] - c[1], d2 = x[2] - c[2];
+        out[0] = r[0] * d0 + r[3] * d1 + r[6] * d2;
+        out[1] = r[1] * d0 + r[4] * d1 + r[7] * d2;
+        out[2] = r[2] * d0 + r[5] * d1 + r[8] * d2;
     }
 
     /** Huber cost of all observations plus the priors. */
@@ -939,27 +1013,74 @@ final class PoseRefiner {
                 {(d * h - e * g) * id, (b * g - a * h) * id, (a * e - b * d) * id}};
     }
 
-    /** Cholesky solve of a symmetric positive definite system; null when it is not. */
+    /**
+     * Cholesky solve of a symmetric positive definite system; null when it is not.
+     * Row i of L is zero left of the first non-zero of row or column i of A (no fill-in there), so those products are
+     * skipped; four entries of a row are summed side by side. Every entry still gets its terms in ascending k, so the
+     * values are those of the plain triple loop (up to the sign of an exact zero).
+     */
     private static double[] cholSolve(double[][] a, double[] b) {
         int n = b.length;
         double[][] l = new double[n][n];
+        int[] first = new int[n];
         for (int i = 0; i < n; i++) {
-            for (int j = 0; j <= i; j++) {
+            int f = i;
+            for (int k = 0; k < i; k++) {
+                if (a[i][k] != 0 || a[k][i] != 0) {
+                    f = k;
+                    break;
+                }
+            }
+            first[i] = f;
+        }
+        for (int i = 0; i < n; i++) {
+            double[] li = l[i];
+            int fi = first[i];
+            int j = fi;
+            for (; j + 3 < i; j += 4) {
+                double[] l0 = l[j], l1 = l[j + 1], l2 = l[j + 2], l3 = l[j + 3];
+                double s0 = 0.5 * (a[i][j] + a[j][i]), s1 = 0.5 * (a[i][j + 1] + a[j + 1][i]);
+                double s2 = 0.5 * (a[i][j + 2] + a[j + 2][i]), s3 = 0.5 * (a[i][j + 3] + a[j + 3][i]);
+                int k0 = Math.max(fi, Math.min(Math.min(first[j], first[j + 1]), Math.min(first[j + 2], first[j + 3])));
+                for (int k = k0; k < j; k++) {
+                    double x = li[k];
+                    s0 -= x * l0[k];
+                    s1 -= x * l1[k];
+                    s2 -= x * l2[k];
+                    s3 -= x * l3[k];
+                }
+                double v0 = s0 / l0[j];
+                li[j] = v0;
+                s1 -= v0 * l1[j];
+                double v1 = s1 / l1[j + 1];
+                li[j + 1] = v1;
+                s2 -= v0 * l2[j];
+                s2 -= v1 * l2[j + 1];
+                double v2 = s2 / l2[j + 2];
+                li[j + 2] = v2;
+                s3 -= v0 * l3[j];
+                s3 -= v1 * l3[j + 1];
+                s3 -= v2 * l3[j + 2];
+                li[j + 3] = s3 / l3[j + 3];
+            }
+            for (; j <= i; j++) {
+                double[] lj = l[j];
                 double s = 0.5 * (a[i][j] + a[j][i]);
-                for (int k = 0; k < j; k++) s -= l[i][k] * l[j][k];
+                for (int k = Math.max(fi, first[j]); k < j; k++) s -= li[k] * lj[k];
                 if (i == j) {
                     if (s <= 0) return null;
-                    l[i][i] = Math.sqrt(s);
+                    li[i] = Math.sqrt(s);
                 } else {
-                    l[i][j] = s / l[j][j];
+                    li[j] = s / lj[j];
                 }
             }
         }
         double[] y = new double[n];
         for (int i = 0; i < n; i++) {
             double s = b[i];
-            for (int k = 0; k < i; k++) s -= l[i][k] * y[k];
-            y[i] = s / l[i][i];
+            double[] li = l[i];
+            for (int k = first[i]; k < i; k++) s -= li[k] * y[k];
+            y[i] = s / li[i];
         }
         double[] x = new double[n];
         for (int i = n - 1; i >= 0; i--) {
