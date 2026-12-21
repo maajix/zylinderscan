@@ -561,8 +561,8 @@ final class CylinderAnalyzer {
 
         // A cap on the rosette (a raised part of any outline, e.g. the oval emergency-release cap of a bathroom set) is
         // the outer face. Edges of all side views, cast onto a plane beyond the face, meet in one outline only at the
-        // height of a real edge. The outermost wide outline (at least CAP_MIN_WIDTH_MM across, inside the rosette)
-        // counts as a cap when it lies at most CAP_MAX_MM out; a wide outline further out is a knob, and a narrow one a
+        // height of a real edge. The outermost wide outline (at least CAP_MIN_WIDTH_MM across, inside the rosette, and
+        // clearly above its surroundings in the profile) counts as a cap when it lies at most CAP_MAX_MM out; a wide outline further out is a knob, and a narrow one a
         // profile cylinder or a thumb turn: then the face stays.
         long tCap = System.nanoTime();
         if (CAP_SEARCH) {
@@ -692,6 +692,12 @@ final class CylinderAnalyzer {
     static final double CAP_FROM_MM = 3, CAP_TO_MM = 60, CAP_STEP_MM = 0.5, CAP_MAX_MM = 16, CAP_CELL_MM = 0.75;
     static final double CAP_MIN_WIDTH_MM = 22;
     static final int CAP_MIN_CELLS = 40;
+    /**
+     * A cap outline has to stand out of the profile by this many cells and this share of its own count (see
+     * prominence). Last-bit differences between runtimes moved counts by up to 1.6 per cent and made ripples of 1 to 11
+     * cells on a slope (0.2 to 1.3 per cent); the caps of the scans rise by 3.4 per cent (ZIP 204124) and more.
+     */
+    static final double CAP_MIN_RISE_CELLS = 8, CAP_MIN_RISE_SHARE = 0.025;
 
     /**
      * Offset (mm, along out) of a cap on the face, or 0. Per plane offset d: every side view's edges inside the rosette
@@ -796,7 +802,8 @@ final class CylinderAnalyzer {
         int outer = -1;
         for (int s = 0; s < steps; s++) {
             boolean peak = (s == 0 || score[s] >= score[s - 1]) && (s == steps - 1 || score[s] >= score[s + 1]);
-            if (peak && score[s] >= CAP_MIN_CELLS && width[s] >= CAP_MIN_WIDTH_MM) outer = s;
+            if (peak && score[s] >= CAP_MIN_CELLS && width[s] >= CAP_MIN_WIDTH_MM
+                    && prominence(score, s) >= Math.max(CAP_MIN_RISE_CELLS, CAP_MIN_RISE_SHARE * score[s])) outer = s;
         }
         if (debug != null) {
             StringBuilder sb = new StringBuilder("cap " + name + " views=" + views + " need=" + need);
@@ -810,9 +817,23 @@ final class CylinderAnalyzer {
             double l = score[outer - 1], m = score[outer], r = score[outer + 1], den = l - 2 * m + r;
             if (den < 0) d += CAP_STEP_MM * 0.5 * (l - r) / den;
         }
-        diag.append(fmt(" | %s cap %s at +%.1fmm (%d cells, width %.0fmm)", name, d <= CAP_MAX_MM ? "used" : "knob",
-                d, (int) score[outer], width[outer]));
+        diag.append(fmt(" | %s cap %s at +%.1fmm (%d cells, rise %d, width %.0fmm)", name, d <= CAP_MAX_MM ? "used" : "knob",
+                d, (int) score[outer], (int) prominence(score, outer), width[outer]));
         return d <= CAP_MAX_MM ? d : 0;
+    }
+
+    /**
+     * How far peak s of the cap profile rises above its surroundings: its score minus the higher of the lowest scores
+     * on the way to higher ground (or to the end of the profile) on either side; at an end of the profile only the
+     * inner side counts. A ripple on a slope rises by a few cells (ZIP 20261221-134153: 3 cells decided between a cap
+     * at 5.9 and at 6.8 mm), a real outline by dozens.
+     */
+    private static double prominence(double[] score, int s) {
+        double lMin = score[s], rMin = score[s];
+        for (int j = s - 1; j >= 0 && score[j] <= score[s]; j--) lMin = Math.min(lMin, score[j]);
+        for (int k = s + 1; k < score.length && score[k] <= score[s]; k++) rMin = Math.min(rMin, score[k]);
+        double base = s == 0 ? rMin : s == score.length - 1 ? lMin : Math.max(lMin, rMin);
+        return score[s] - base;
     }
 
     /** Extent (mm) of the points across their principal direction, 5th to 95th percentile. */
