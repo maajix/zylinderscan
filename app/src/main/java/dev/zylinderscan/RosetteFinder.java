@@ -234,7 +234,7 @@ final class RosetteFinder {
             double t2 = (s - rows[o]) / rows[o + 6];
             if (t2 <= 0) continue;
             double b2 = rows[o + 1] + t2 * rows[o + 7], c2 = rows[o + 2] + t2 * rows[o + 8];
-            double tb = b2 - b, tc = c2 - c, tl = Math.hypot(tb, tc);
+            double tb = b2 - b, tc = c2 - c, tl = StrictMath.hypot(tb, tc);
             if (tl < 1e-9) continue;
             double ub = -tc / tl, uc = tb / tl;
             for (int ri = 0; ri < nr; ri++) {

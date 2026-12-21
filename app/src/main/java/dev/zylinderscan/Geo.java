@@ -2,6 +2,21 @@ package dev.zylinderscan;
 
 /** Small vector and matrix helpers. Vectors are double[3], matrices row-major double[9]. */
 final class Geo {
+    // The analysis uses StrictMath and these fixed factors instead of Math.sin, Math.toRadians and the like: Math may
+    // differ in the last bit between Java runtimes and phones, and one bit could flip a decision (ZIP 20261221-134153:
+    // right side 32.41 mm on a Pixel 7a, 32.57 on a PC, 33.50 on the emulator). StrictMath gives the same bits everywhere.
+    private static final double DEG_TO_RAD = 0.017453292519943295, RAD_TO_DEG = 57.29577951308232;
+
+    /** Degrees to radians, as Math.toRadians on Java 9+, the same on every runtime. */
+    static double rad(double deg) {
+        return deg * DEG_TO_RAD;
+    }
+
+    /** Radians to degrees, as Math.toDegrees on Java 9+, the same on every runtime. */
+    static double deg(double rad) {
+        return rad * RAD_TO_DEG;
+    }
+
     private Geo() {}
 
     static double[] v(double x, double y, double z) { return new double[]{x, y, z}; }
@@ -21,7 +36,7 @@ final class Geo {
     }
     static double angleDeg(double[] a, double[] b) {
         double c = dot(a, b) / (norm(a) * norm(b));
-        return Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, c))));
+        return Geo.deg(StrictMath.acos(Math.max(-1, Math.min(1, c))));
     }
 
     static double[] mul(double[] m, double[] x) {
@@ -58,7 +73,7 @@ final class Geo {
     /** Rotation by angle (rad) about a unit axis (Rodrigues). */
     static double[] axisAngle(double[] axis, double angle) {
         double[] k = unit(axis);
-        double c = Math.cos(angle), s = Math.sin(angle), t = 1 - c;
+        double c = StrictMath.cos(angle), s = StrictMath.sin(angle), t = 1 - c;
         return new double[]{
                 t * k[0] * k[0] + c, t * k[0] * k[1] - s * k[2], t * k[0] * k[2] + s * k[1],
                 t * k[0] * k[1] + s * k[2], t * k[1] * k[1] + c, t * k[1] * k[2] - s * k[0],
