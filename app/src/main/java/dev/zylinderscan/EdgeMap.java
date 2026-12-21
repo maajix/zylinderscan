@@ -30,6 +30,12 @@ final class EdgeMap {
         y1 = Math.min(f.height / 2, y1);
         int w = x1 - x0, h = y1 - y0, fullW = f.width;
         if (w < 5 || h < 5) return new EdgeMap(0, new float[0], new float[0], new float[0], new float[0], new float[0]);
+        if (Native.AVAILABLE) {
+            int cap = Math.max(1024, w * h / 6);
+            float[] ou = new float[cap], ov = new float[cap], onx = new float[cap], ony = new float[cap], om = new float[cap];
+            int n = Native.edges(f.gray, f.width, threshold, x0, y0, x1, y1, ou, ov, onx, ony, om);
+            if (n >= 0) return new EdgeMap(n, ou, ov, onx, ony, om);
+        }
         byte[] g = f.gray;
         float[] img = new float[w * h];
         for (int y = 0; y < h; y++) {

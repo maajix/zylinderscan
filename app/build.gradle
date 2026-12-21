@@ -12,7 +12,19 @@ android {
         targetSdk 35
         versionCode 21
         versionName '0.2-b21'
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
     }
+
+    // Analysis kernels in C (app/src/main/cpp); bit-identical to the Java fallback, see Native.java.
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+    ndkVersion '27.2.12479018'
 
     buildTypes {
         // The test APK: not debuggable, so ART compiles the analyzer fully (a scan took about 36 s to analyse in

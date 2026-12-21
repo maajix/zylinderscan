@@ -534,10 +534,18 @@ final class CylinderAnalyzer {
             for (ScanFrame f : frames) if (Geo.dot(out, Geo.sub(f.center(), faces[k].center())) > OUTER_RIM_VIEW_M) seen.add(f);
             double best = 0;
             int bestMm = 0;
-            for (int mm = OUTER_RIM_FROM_MM; mm <= OUTER_RIM_TO_MM; mm += 2) {
-                Circle3 c = new Circle3(Geo.add(faces[k].center(), Geo.scale(out, mm / 1000.0)), faces[k].normal(),
-                        faces[k].radius());
-                double contrast = rimContrast(c, seen);
+            // The offsets are independent: all at once, compared in order as before.
+            int nMm = (OUTER_RIM_TO_MM - OUTER_RIM_FROM_MM) / 2 + 1;
+            Circle3 face = faces[k];
+            double[] contrasts = new double[nMm];
+            java.util.stream.IntStream.range(0, nMm).parallel().forEach(z -> {
+                int mm = OUTER_RIM_FROM_MM + 2 * z;
+                Circle3 c = new Circle3(Geo.add(face.center(), Geo.scale(out, mm / 1000.0)), face.normal(), face.radius());
+                contrasts[z] = rimContrast(c, seen);
+            });
+            for (int z = 0; z < nMm; z++) {
+                int mm = OUTER_RIM_FROM_MM + 2 * z;
+                double contrast = contrasts[z];
                 if (contrast > best) {
                     best = contrast;
                     bestMm = mm;
@@ -734,13 +742,26 @@ final class CylinderAnalyzer {
         int views = origins.size();
         if (views < 4) return 0;
         int need = Math.max(3, (int) Math.ceil(views / 3.0));
+        // The same rays flat for Native.capCounts.
+        double[] originsF = new double[3 * views];
+        int[] start = new int[views + 1];
+        for (int vi = 0; vi < views; vi++) {
+            System.arraycopy(origins.get(vi), 0, originsF, 3 * vi, 3);
+            start[vi + 1] = start[vi] + rays.get(vi).length;
+        }
+        double[] raysF = new double[start[views]];
+        for (int vi = 0; vi < views; vi++) System.arraycopy(rays.get(vi), 0, raysF, start[vi], rays.get(vi).length);
         int steps = (int) Math.round((CAP_TO_MM - CAP_FROM_MM) / CAP_STEP_MM) + 1;
         double[] score = new double[steps], width = new double[steps];
         java.util.stream.IntStream.range(0, steps).parallel().forEach(s -> {
             double d = CAP_FROM_MM + s * CAP_STEP_MM;
             double[] p = Geo.add(face.center(), Geo.scale(n, d / 1000));
             double px = p[0], py = p[1], pz = p[2];
-            int[] count = new int[cells * cells], last = new int[cells * cells];
+            int[] count = new int[cells * cells];
+            if (!Native.AVAILABLE || Native.capCounts(new double[]{px, py, pz, nx, ny, nz, ax, ay, az, bx, by, bz, rMax,
+                    CAP_CELL_MM}, views, originsF, raysF, start, cells, count) != 0) {
+            java.util.Arrays.fill(count, 0);
+            int[] last = new int[cells * cells];
             java.util.Arrays.fill(last, -1);
             for (int vi = 0; vi < views; vi++) {
                 double[] o = origins.get(vi);
@@ -761,6 +782,7 @@ final class CylinderAnalyzer {
                     last[c] = vi;
                     count[c]++;
                 }
+            }
             }
             // Strong cells and the outline's width across its narrow direction (5 to 95 percent).
             List<double[]> pts = new ArrayList<>();
@@ -830,6 +852,12 @@ final class CylinderAnalyzer {
     /** A plate must reach the height band above some screw where a cylinder can sit. */
     /** Rim edge strength over the strength beside the rim; see ROSETTE_MIN_CONTRAST. */
     static double rimContrast(Circle3 circle, List<ScanFrame> frames) {
+        if (Native.AVAILABLE) {
+            Native.Frames nf = Native.Frames.of(frames);
+            double[] c = circle.center(), n = circle.normal(), out = new double[1];
+            if (Native.rimContrast(nf.geo(), nf.wh(), nf.gray(), nf.n(), new double[]{c[0], c[1], c[2], n[0], n[1], n[2],
+                    circle.radius()}, Native.trig(180), out) == 0) return out[0];
+        }
         List<Double> rim = new ArrayList<>(), beside = new ArrayList<>();
         double[] offsets = {0, -0.002, 0.002, -0.0035, 0.0035};
         for (ScanFrame f : frames) {
@@ -904,16 +932,19 @@ final class CylinderAnalyzer {
 
     /** Small search over axial position and radius maximising edge support, before the least-squares fit. */
     private static Circle3 fineSearch(Circle3 c0, List<ScanFrame> frames, double[] n0, int side) {
-        Circle3 best = c0;
-        double bestScore = -1;
+        List<Circle3> cand = new ArrayList<>();
         for (double ds = -2.5; ds <= 2.5 + 1e-9; ds += 0.25) {
             for (double dr = -2; dr <= 2 + 1e-9; dr += 0.5) {
-                Circle3 c = new Circle3(Geo.add(c0.center(), Geo.scale(n0, side * ds / 1000)), c0.normal(), c0.radius() + dr / 1000);
-                double score = CircleFit.support(c, frames, 90);
-                if (score > bestScore) {
-                    bestScore = score;
-                    best = c;
-                }
+                cand.add(new Circle3(Geo.add(c0.center(), Geo.scale(n0, side * ds / 1000)), c0.normal(), c0.radius() + dr / 1000));
+            }
+        }
+        double[] scores = CircleFit.supportAll(cand, frames, 90);
+        Circle3 best = c0;
+        double bestScore = -1;
+        for (int i = 0; i < cand.size(); i++) {
+            if (scores[i] > bestScore) {
+                bestScore = scores[i];
+                best = cand.get(i);
             }
         }
         return best;
@@ -994,9 +1025,7 @@ final class CylinderAnalyzer {
         for (int side = -1; side <= 1; side += 2) {
             List<Integer> use = RosetteFinder.sideFrames(frames, screw, n0, m0, side);
             if (use.size() < 3) continue;
-            double best = 0;
-            for (RosetteFinder.Peak p : RosetteFinder.sweep(frames, edges, use, screw, n0, up0, m0, side, AZ_EDGES)) best = Math.max(best, p.score());
-            total += best;
+            total += RosetteFinder.strongest(frames, edges, use, screw, n0, up0, m0, side, AZ_EDGES);
         }
         return total;
     }
