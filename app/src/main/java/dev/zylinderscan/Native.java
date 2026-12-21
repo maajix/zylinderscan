@@ -89,10 +89,10 @@ final class Native {
             double[] t = new double[4 * s];
             for (int k = 0; k < s; k++) {
                 double th = 2 * Math.PI * k / s;
-                t[4 * k] = Math.cos(th);
-                t[4 * k + 1] = Math.sin(th);
-                t[4 * k + 2] = Math.cos(th + 1e-3);
-                t[4 * k + 3] = Math.sin(th + 1e-3);
+                t[4 * k] = StrictMath.cos(th);
+                t[4 * k + 1] = StrictMath.sin(th);
+                t[4 * k + 2] = StrictMath.cos(th + 1e-3);
+                t[4 * k + 3] = StrictMath.sin(th + 1e-3);
             }
             return t;
         });

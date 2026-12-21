@@ -41,7 +41,7 @@ final class PlateFinder {
             double[] d = f.toCameraDirection(up0);
             double vw = -d[2], vu = f.cx * vw + f.fx * d[0], vv = f.cy * vw - f.fy * d[1];
             for (int i = 0; i < e.count; i++) {
-                double lu = vu - e.u[i] * vw, lv = vv - e.v[i] * vw, ll = Math.hypot(lu, lv);
+                double lu = vu - e.u[i] * vw, lv = vv - e.v[i] * vw, ll = StrictMath.hypot(lu, lv);
                 if (ll < 1e-12) continue;
                 if (Math.abs(e.nx[i] * lu + e.ny[i] * lv) / ll > 0.2) continue;
                 double[] r = f.ray(e.u[i], e.v[i]);
@@ -156,7 +156,7 @@ final class PlateFinder {
             java.util.Set<ScanFrame> seen = new java.util.HashSet<>();
             for (ScanFrame f : frames) {
                 double[] toCam = Geo.unit(Geo.sub(f.center(), point(screw, basis, p[0], 0.5 * (bLo + bHi), 0.5 * (p[1] + p[2]))));
-                if (Geo.dot(toCam, Geo.scale(basis[0], side)) < Math.cos(Math.toRadians(80))) continue;
+                if (Geo.dot(toCam, Geo.scale(basis[0], side)) < StrictMath.cos(Geo.rad(80))) continue;
                 for (int line = 0; line < 2; line++) {
                     double c = p[1 + line];
                     for (double b = bLo; b <= bHi; b += 3) {
@@ -164,7 +164,7 @@ final class PlateFinder {
                         double[] q = f.project(x);
                         double[] q2 = f.project(point(screw, basis, p[0], b + 1, c));
                         if (q == null || q2 == null || !f.inside(q[0], q[1], window + 3)) continue;
-                        double tu = q2[0] - q[0], tv = q2[1] - q[1], tl = Math.hypot(tu, tv);
+                        double tu = q2[0] - q[0], tv = q2[1] - q[1], tl = StrictMath.hypot(tu, tv);
                         if (tl < 1e-9) continue;
                         double eu = tv / tl, ev = -tu / tl;
                         double outC = line == 0 ? -1 : 1;
@@ -254,7 +254,7 @@ final class PlateFinder {
                 double s2 = rms * rms;
                 double[] e3 = Geo.solve(a, new double[]{0, 0, 0, 1, 0});
                 double[] e4 = Geo.solve(a, new double[]{0, 0, 0, 0, 1});
-                if (e3 != null && e4 != null) sigmaN = Math.toDegrees(Math.sqrt(Math.max(0, s2 * (e3[3] + e4[4]))));
+                if (e3 != null && e4 != null) sigmaN = Geo.deg(Math.sqrt(Math.max(0, s2 * (e3[3] + e4[4]))));
             }
         }
         double[][] basis = basis(p, nB, uB, mB);

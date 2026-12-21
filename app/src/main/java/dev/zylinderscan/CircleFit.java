@@ -19,7 +19,7 @@ final class CircleFit {
 
     static double[] point(double[] center, double[] normal, double radius, double theta) {
         double[][] e = circleBasis(normal);
-        double c = Math.cos(theta) * radius, s = Math.sin(theta) * radius;
+        double c = StrictMath.cos(theta) * radius, s = StrictMath.sin(theta) * radius;
         return new double[]{center[0] + c * e[0][0] + s * e[1][0], center[1] + c * e[0][1] + s * e[1][1],
                 center[2] + c * e[0][2] + s * e[1][2]};
     }
@@ -127,7 +127,7 @@ final class CircleFit {
                 double[] p = f.project(point(circle.center(), circle.normal(), circle.radius(), th));
                 double[] q = f.project(point(circle.center(), circle.normal(), circle.radius(), th + 1e-3));
                 if (p == null || q == null || !f.inside(p[0], p[1], 3)) continue;
-                double tu = q[0] - p[0], tv = q[1] - p[1], tl = Math.hypot(tu, tv);
+                double tu = q[0] - p[0], tv = q[1] - p[1], tl = StrictMath.hypot(tu, tv);
                 if (tl < 1e-9) continue;
                 double nu = tv / tl, nv = -tu / tl;
                 double g = f.sample(p[0] + nu, p[1] + nv) - f.sample(p[0] - nu, p[1] - nv);
@@ -176,7 +176,7 @@ final class CircleFit {
                     double[] p = f.project(point(center, normal, radius, th));
                     double[] p2 = f.project(point(center, normal, radius, th + 1e-3));
                     if (p == null || p2 == null || !f.inside(p[0], p[1], window + 3)) continue;
-                    double tu = p2[0] - p[0], tv = p2[1] - p[1], tl = Math.hypot(tu, tv);
+                    double tu = p2[0] - p[0], tv = p2[1] - p[1], tl = StrictMath.hypot(tu, tv);
                     if (tl < 1e-9) continue;
                     double eu = tv / tl, ev = -tu / tl;
                     double prefer = 0;
@@ -285,7 +285,7 @@ final class CircleFit {
                 }
             }
             double[] cov3 = inverseDiagonal(a, rms * rms);
-            sigmaN = cov3 == null ? Double.NaN : Math.toDegrees(Math.sqrt(Math.max(cov3[3], cov3[4])));
+            sigmaN = cov3 == null ? Double.NaN : Geo.deg(Math.sqrt(Math.max(cov3[3], cov3[4])));
             if (cov3 != null) {
                 double[][] inv = inverse(a);
                 if (inv != null) {

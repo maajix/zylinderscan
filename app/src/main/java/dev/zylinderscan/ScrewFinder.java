@@ -26,8 +26,8 @@ final class ScrewFinder {
         double[] t = new double[2 * RAYS];
         for (int k = 0; k < RAYS; k++) {
             double a = 2 * Math.PI * k / RAYS;
-            t[2 * k] = Math.cos(a);
-            t[2 * k + 1] = Math.sin(a);
+            t[2 * k] = StrictMath.cos(a);
+            t[2 * k + 1] = StrictMath.sin(a);
         }
         return t;
     }
@@ -88,7 +88,7 @@ final class ScrewFinder {
             if (c == null) continue;
             boolean duplicate = false;
             for (Candidate o : out) {
-                if (Math.hypot(o.u - c.u, o.v - c.v) < 0.5 * Math.min(o.r, c.r)) {
+                if (StrictMath.hypot(o.u - c.u, o.v - c.v) < 0.5 * Math.min(o.r, c.r)) {
                     duplicate = true;
                     break;
                 }
@@ -158,10 +158,10 @@ final class ScrewFinder {
         for (int[] p : kept) {
             Candidate c = refine(f, frameIndex, 2 * p[0] + 0.5, 2 * p[1] + 0.5);
             if (c == null || c.r < NEAR_MIN_R_PX || c.r > NEAR_MAX_R_PX) continue;
-            if (Math.hypot(c.u - u, c.v - v) > win) continue;
+            if (StrictMath.hypot(c.u - u, c.v - v) > win) continue;
             boolean duplicate = false;
             for (Candidate o : out) {
-                if (Math.hypot(o.u - c.u, o.v - c.v) < 3 && Math.abs(o.r - c.r) < 2) {
+                if (StrictMath.hypot(o.u - c.u, o.v - c.v) < 3 && Math.abs(o.r - c.r) < 2) {
                     duplicate = true;
                     break;
                 }
@@ -183,13 +183,13 @@ final class ScrewFinder {
         for (Candidate c : cs) {
             boolean inner = false;
             for (Candidate o : cs) {
-                if (o != c && o.r > c.r && Math.hypot(o.u - c.u, o.v - c.v) + c.r <= o.r + 2) {
+                if (o != c && o.r > c.r && StrictMath.hypot(o.u - c.u, o.v - c.v) + c.r <= o.r + 2) {
                     inner = true;
                     break;
                 }
             }
             if (inner) continue;
-            double centre = Math.hypot(c.u - u, c.v - v), edge = Math.max(0, centre - c.r);
+            double centre = StrictMath.hypot(c.u - u, c.v - v), edge = Math.max(0, centre - c.r);
             if (edge < bestEdge - 1e-9 || (edge < bestEdge + 1e-9 && centre < bestCentre)) {
                 bestEdge = edge;
                 bestCentre = centre;
@@ -214,7 +214,7 @@ final class ScrewFinder {
             double[] all = new double[RAYS * (steps + 3)];
             int nAll = 0;
             for (int k = 0; k < RAYS; k++) {
-                double a = 2 * Math.PI * k / RAYS, ca = Math.cos(a), sa = Math.sin(a);
+                double a = 2 * Math.PI * k / RAYS, ca = StrictMath.cos(a), sa = StrictMath.sin(a);
                 double[] prof = new double[steps + 3];
                 boolean ok = true;
                 for (int i = 0; i < prof.length; i++) {
@@ -287,13 +287,13 @@ final class ScrewFinder {
                         pick = r;
                     }
                 }
-                if (!Double.isNaN(pick)) pts.add(new double[]{cu + pick * Math.cos(a), cv + pick * Math.sin(a)});
+                if (!Double.isNaN(pick)) pts.add(new double[]{cu + pick * StrictMath.cos(a), cv + pick * StrictMath.sin(a)});
             }
             coverage = (double) pts.size() / RAYS;
             if (coverage < 0.55) return null;
             double[] fit = fitCircle(pts);
             if (fit == null) return null;
-            double shift = Math.hypot(fit[0] - cu, fit[1] - cv);
+            double shift = StrictMath.hypot(fit[0] - cu, fit[1] - cv);
             cu = fit[0];
             cv = fit[1];
             radius = fit[2];
@@ -332,7 +332,7 @@ final class ScrewFinder {
         double r = Math.sqrt(sol[0] * sol[0] + sol[1] * sol[1] + (suu + svv) / n);
         double cu = sol[0] + mx, cv = sol[1] + my, ss = 0;
         for (double[] p : pts) {
-            double e = Math.hypot(p[0] - cu, p[1] - cv) - r;
+            double e = StrictMath.hypot(p[0] - cu, p[1] - cv) - r;
             ss += e * e;
         }
         return new double[]{cu, cv, r, Math.sqrt(ss / n)};
@@ -384,7 +384,7 @@ final class ScrewFinder {
                     for (int k = 0; k < cs.size(); k++) {
                         Candidate c = cs.get(k);
                         if (used[i][k]) continue;
-                        double d = Math.hypot(c.u - q[0], c.v - q[1]);
+                        double d = StrictMath.hypot(c.u - q[0], c.v - q[1]);
                         if (d < bestD && Math.abs(c.r - expect) < 0.25 * expect) {
                             bestD = d;
                             picks[i] = k;

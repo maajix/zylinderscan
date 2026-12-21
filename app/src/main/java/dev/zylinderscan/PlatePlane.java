@@ -35,7 +35,7 @@ final class PlatePlane {
         Random rnd = new Random(7);
         double[] bestN = null, bestP = null;
         int best = -1;
-        double maxTilt = Math.sin(Math.toRadians(20));
+        double maxTilt = StrictMath.sin(Geo.rad(20));
         for (int it = 0; it < 2000; it++) {
             double[] p0 = sel.get(rnd.nextInt(sel.size())), p1 = sel.get(rnd.nextInt(sel.size())), p2 = sel.get(rnd.nextInt(sel.size()));
             double[] n = Geo.cross(Geo.sub(p1, p0), Geo.sub(p2, p0));

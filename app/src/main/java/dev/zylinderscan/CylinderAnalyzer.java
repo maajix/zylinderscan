@@ -226,7 +226,7 @@ final class CylinderAnalyzer {
         double zero = tried.getOrDefault(0.0, -1.0);
         String search = fmt(" | axis search %+.2fdeg (%d sweeps, gain %.3f)", bestAz, tried.size(), zero > 0 ? bestScore / zero : Double.NaN);
         if (Math.abs(bestAz) < 1e-6) return measure(frames, edges, screws, ref, screwRef, g, base, screwDiameterMm, tap, diag.append(search), tStart, tEdges);
-        double[] turned = Geo.mul(Geo.axisAngle(g, Math.toRadians(bestAz)), base);
+        double[] turned = Geo.mul(Geo.axisAngle(g, Geo.rad(bestAz)), base);
         StringBuilder diagKept = new StringBuilder(diag), diagTurned = new StringBuilder(diag);
         Measurement kept, turn;
         if (debug == null) {
@@ -272,7 +272,7 @@ final class CylinderAnalyzer {
         if (m.axis() == null) return 1e9;
         double[] n0 = Geo.unit(Geo.cross(g, mUsed));
         double[] a = Geo.unit(Geo.sub(m.axis(), Geo.scale(g, Geo.dot(m.axis(), g))));
-        double ang = Math.toDegrees(Math.acos(Math.min(1, Math.abs(Geo.dot(a, n0)))));
+        double ang = Geo.deg(StrictMath.acos(Math.min(1, Math.abs(Geo.dot(a, n0)))));
         int found = (Double.isFinite(m.leftMm()) ? 1 : 0) + (Double.isFinite(m.rightMm()) ? 1 : 0);
         return (m.ok() ? 0 : 10) + 5 * (2 - found) + ang;
     }
@@ -477,12 +477,12 @@ final class CylinderAnalyzer {
         double[] axis;
         if (faces[0] != null && faces[1] != null) {
             double[] nl = orient(faces[0].normal(), n0), nr = orient(faces[1].normal(), n0);
-            double sl = Math.toRadians(Math.max(0.05, finite(faceSigN[0], 1)) * Math.max(1, faceRms[0] / 0.15));
-            double sr = Math.toRadians(Math.max(0.05, finite(faceSigN[1], 1)) * Math.max(1, faceRms[1] / 0.15));
+            double sl = Geo.rad(Math.max(0.05, finite(faceSigN[0], 1)) * Math.max(1, faceRms[0] / 0.15));
+            double sr = Geo.rad(Math.max(0.05, finite(faceSigN[1], 1)) * Math.max(1, faceRms[1] / 0.15));
             double[] axisSum = Geo.add(Geo.scale(nl, 1 / (sl * sl)), Geo.scale(nr, 1 / (sr * sr)));
             double[] line = Geo.sub(faces[1].center(), faces[0].center());
             if (!plate[0] && !plate[1]) {
-                double sLine = Math.atan(0.001 / Math.max(Geo.norm(line), 1e-3));
+                double sLine = StrictMath.atan(0.001 / Math.max(Geo.norm(line), 1e-3));
                 axisSum = Geo.add(axisSum, Geo.scale(Geo.unit(line), 1 / (sLine * sLine)));
             }
             axis = Geo.unit(axisSum);
@@ -826,8 +826,8 @@ final class CylinderAnalyzer {
             double a = q[0] - ma, b = q[1] - mb;
             saa += a * a; sab += a * b; sbb += b * b;
         }
-        double ang = 0.5 * Math.atan2(2 * sab, saa - sbb);
-        double ca = -Math.sin(ang), cb = Math.cos(ang);   // minor direction
+        double ang = 0.5 * StrictMath.atan2(2 * sab, saa - sbb);
+        double ca = -StrictMath.sin(ang), cb = StrictMath.cos(ang);   // minor direction
         double[] proj = new double[pts.size()];
         for (int i = 0; i < proj.length; i++) proj[i] = (pts.get(i)[0] - ma) * ca + (pts.get(i)[1] - mb) * cb;
         java.util.Arrays.sort(proj);
@@ -868,7 +868,7 @@ final class CylinderAnalyzer {
                     double[] p = f.project(CircleFit.point(circle.center(), circle.normal(), r, th));
                     double[] q = f.project(CircleFit.point(circle.center(), circle.normal(), r, th + 1e-3));
                     if (p == null || q == null || !f.inside(p[0], p[1], 10)) continue;
-                    double tu = q[0] - p[0], tv = q[1] - p[1], tl = Math.hypot(tu, tv);
+                    double tu = q[0] - p[0], tv = q[1] - p[1], tl = StrictMath.hypot(tu, tv);
                     if (tl < 1e-9) continue;
                     // Strongest step within 0.5 mm (at least 1 px) across the rim.
                     double window = Math.max(1, 0.0005 * f.fx / p[2]);
@@ -922,7 +922,7 @@ final class CylinderAnalyzer {
         for (int i : use) {
             ScanFrame f = frames.get(i);
             double[] toCam = Geo.unit(Geo.sub(f.center(), c.center()));
-            if (Geo.dot(toCam, c.normal()) < Math.cos(Math.toRadians(75))) continue;
+            if (Geo.dot(toCam, c.normal()) < StrictMath.cos(Geo.rad(75))) continue;
             double[] q = f.project(c.center());
             if (q == null || !f.inside(q[0], q[1], 20)) continue;
             out.add(f);
@@ -1017,7 +1017,7 @@ final class CylinderAnalyzer {
     /** Sum over both sides of the strongest rosette rim peak with the initial axis turned by az about gravity. */
     private static double azimuthTotal(List<ScanFrame> frames, List<EdgeMap> edges, double[] screw, double[] g,
             double[] m, double az) {
-        double[] mm = Geo.mul(Geo.axisAngle(g, Math.toRadians(az)), m);
+        double[] mm = Geo.mul(Geo.axisAngle(g, Geo.rad(az)), m);
         double[] n0 = Geo.unit(Geo.cross(g, mm));
         double[] m0 = Geo.unit(Geo.cross(n0, g));
         double[] up0 = Geo.cross(m0, n0);

@@ -31,7 +31,7 @@ final class PoseRefiner {
     static int MAX_HAMMING = 64;
     static double RATIO = 0.85;
     static double PRIOR_POS_M = 0.005;
-    static double PRIOR_ROT_RAD = Math.toRadians(1);
+    static double PRIOR_ROT_RAD = Geo.rad(1);
     static int MIN_VIEWS = 3;
     static float MIN_SCORE_REL = 0.002f;
     static double HUBER_PX = 1;
@@ -170,7 +170,7 @@ final class PoseRefiner {
             int good = 0;
             for (int q = 0; q < tr.length; q++) {
                 double[] uv = frames.get(tr[q][0]).project(x);
-                if (uv != null && uv[2] > 0.04 && uv[2] < 2.5 && Math.hypot(uv[0] - px[q][0], uv[1] - px[q][1]) < 30) good++;
+                if (uv != null && uv[2] > 0.04 && uv[2] < 2.5 && StrictMath.hypot(uv[0] - px[q][0], uv[1] - px[q][1]) < 30) good++;
             }
             if (good < tr.length) continue;
             points.add(x);
@@ -381,7 +381,7 @@ final class PoseRefiner {
                 double du = (h11 * b0 - h01 * b1) / det, dv = (h00 * b1 - h01 * b0) / det;
                 u -= du;
                 v -= dv;
-                if (Math.hypot(u - u0, v - v0) > LK_MAX_MOVE) break;
+                if (StrictMath.hypot(u - u0, v - v0) > LK_MAX_MOVE) break;
                 if (Math.abs(du) < 0.01 && Math.abs(dv) < 0.01) { conv = true; break; }
             }
             if (!conv || !patch(f, u, v, r, im, null, null)) continue;
@@ -472,7 +472,7 @@ final class PoseRefiner {
                 double du = (h11 * b0 - h01 * b1) / det, dv = (h00 * b1 - h01 * b0) / det;
                 u -= du;
                 v -= dv;
-                if (Math.hypot(u - u0, v - v0) > LK_MAX_MOVE) break;
+                if (StrictMath.hypot(u - u0, v - v0) > LK_MAX_MOVE) break;
                 if (Math.abs(du) < 0.01 && Math.abs(dv) < 0.01) { conv = true; break; }
             }
             if (!conv || !patch(f, u, v, r, im, null, null)) continue;
@@ -578,7 +578,7 @@ final class PoseRefiner {
         for (int i = 0; i < na; i++) {
             double ax = (((a.u()[i] + 0.5) * HALF - 0.5) - fa.cx) / fa.fx, ay = -(((a.v()[i] + 0.5) * HALF - 0.5) - fa.cy) / fa.fy;
             double[] l = Geo.mul(e, new double[]{ax, ay, -1});
-            double norm = Math.hypot(l[0], l[1]);
+            double norm = StrictMath.hypot(l[0], l[1]);
             bestAB[i] = -1;
             if (norm < 1e-12) continue;
             int best = Integer.MAX_VALUE, second = Integer.MAX_VALUE, bi = -1;
@@ -636,7 +636,7 @@ final class PoseRefiner {
     private static double rotationDeg(double[] r0, double[] r1) {
         double[] d = Geo.matMul(Geo.transpose(r0), r1);
         double c = Math.max(-1, Math.min(1, (d[0] + d[4] + d[8] - 1) / 2));
-        return Math.toDegrees(Math.acos(c));
+        return Geo.deg(StrictMath.acos(c));
     }
 
     /** Projection with rotation r and centre c: {u, v, z} (z < 0 in front), or null. */
@@ -710,7 +710,7 @@ final class PoseRefiner {
                     double u = f.cx - f.fx * p[0] * iz, vv = f.cy + f.fy * p[1] * iz;
                     r[0] = u - obs.get(k)[q][0];
                     r[1] = vv - obs.get(k)[q][1];
-                    double norm = Math.hypot(r[0], r[1]);
+                    double norm = StrictMath.hypot(r[0], r[1]);
                     double w = norm <= HUBER_PX ? 1 : HUBER_PX / norm;
                     // d(u,v)/dp
                     dp[0][0] = -f.fx * iz;
@@ -974,7 +974,7 @@ final class PoseRefiner {
                 double[] p = camPoint(rot[i], cen[i], pts.get(k));
                 if (p[2] >= -1e-4) { s += 100 * HUBER_PX * HUBER_PX; continue; }
                 double u = f.cx - f.fx * p[0] / p[2], v = f.cy + f.fy * p[1] / p[2];
-                double r = Math.hypot(u - obs.get(k)[q][0], v - obs.get(k)[q][1]);
+                double r = StrictMath.hypot(u - obs.get(k)[q][0], v - obs.get(k)[q][1]);
                 s += r <= HUBER_PX ? r * r : HUBER_PX * (2 * r - HUBER_PX);
             }
         }
@@ -999,7 +999,7 @@ final class PoseRefiner {
                 double[] p = camPoint(rot[tr[q][0]], cen[tr[q][0]], pts.get(k));
                 if (p[2] >= -1e-4) continue;
                 double u = f.cx - f.fx * p[0] / p[2], v = f.cy + f.fy * p[1] / p[2];
-                if (Math.hypot(u - px[q][0], v - px[q][1]) <= limit) keep.add(q);
+                if (StrictMath.hypot(u - px[q][0], v - px[q][1]) <= limit) keep.add(q);
             }
             removed += tr.length - keep.size();
             if (keep.size() < MIN_VIEWS) {
@@ -1030,8 +1030,8 @@ final class PoseRefiner {
                 if (p[2] >= -1e-4) continue;
                 double u = f.cx - f.fx * p[0] / p[2], v = f.cy + f.fy * p[1] / p[2];
                 double du = obs.get(k)[q][0] - u, dv = obs.get(k)[q][1] - v;
-                r.add(Math.hypot(du, dv));
-                if (Math.hypot(du, dv) > 3) continue;
+                r.add(StrictMath.hypot(du, dv));
+                if (StrictMath.hypot(du, dv) > 3) continue;
                 su += du; sv += dv; n++;
                 double x = u - f.cx, y = v - f.cy;
                 cuu += x * du; cu += x * x; cvv += y * dv; cv += y * y;
@@ -1053,7 +1053,7 @@ final class PoseRefiner {
                 all++;
                 if (p[2] >= -1e-4) continue;
                 double u = f.cx - f.fx * p[0] / p[2], v = f.cy + f.fy * p[1] / p[2];
-                if (Math.hypot(u - obs.get(k)[q][0], v - obs.get(k)[q][1]) <= OUTLIER_PX) in++;
+                if (StrictMath.hypot(u - obs.get(k)[q][0], v - obs.get(k)[q][1]) <= OUTLIER_PX) in++;
             }
         }
         return all == 0 ? 0 : (double) in / all;
@@ -1071,7 +1071,7 @@ final class PoseRefiner {
                 double[] p = camPoint(rot[i], cen[i], pts.get(k));
                 if (p[2] >= -1e-6) continue;
                 double u = f.cx - f.fx * p[0] / p[2], v = f.cy + f.fy * p[1] / p[2];
-                double r = Math.hypot(u - obs.get(k)[q][0], v - obs.get(k)[q][1]);
+                double r = StrictMath.hypot(u - obs.get(k)[q][0], v - obs.get(k)[q][1]);
                 if (r > 3 * HUBER_PX) continue;
                 s += r * r;
                 n++;
@@ -1088,10 +1088,10 @@ final class PoseRefiner {
 
     private static double[] logRot(double[] r) {
         double c = Math.max(-1, Math.min(1, (r[0] + r[4] + r[8] - 1) / 2));
-        double a = Math.acos(c);
+        double a = StrictMath.acos(c);
         double[] v = {r[7] - r[5], r[2] - r[6], r[3] - r[1]};
         if (a < 1e-9) return Geo.scale(v, 0.5);
-        return Geo.scale(v, a / (2 * Math.sin(a)));
+        return Geo.scale(v, a / (2 * StrictMath.sin(a)));
     }
 
     private static double[] orthonormal(double[] r) {
