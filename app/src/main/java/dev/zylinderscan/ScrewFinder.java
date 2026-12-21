@@ -19,7 +19,29 @@ final class ScrewFinder {
 
     private ScrewFinder() {}
 
+    /** cos and sin of the ray angles of refine, for the native detect. */
+    private static final double[] RAY_TRIG = rayTrig();
+
+    private static double[] rayTrig() {
+        double[] t = new double[2 * RAYS];
+        for (int k = 0; k < RAYS; k++) {
+            double a = 2 * Math.PI * k / RAYS;
+            t[2 * k] = Math.cos(a);
+            t[2 * k + 1] = Math.sin(a);
+        }
+        return t;
+    }
+
     static List<Candidate> detect(ScanFrame f, int frameIndex, EdgeMap e) {
+        if (Native.AVAILABLE && MIN_DOWN_RADIUS == 6 && MAX_DOWN_RADIUS == 32 && RAYS == 72) {
+            double[] c = new double[4 * 24];
+            int n = Native.screws(f.gray, f.width, f.height, e.u, e.v, e.nx, e.ny, e.mag, e.count, RAY_TRIG, c);
+            if (n >= 0) {
+                List<Candidate> out = new ArrayList<>();
+                for (int k = 0; k < n; k++) out.add(new Candidate(frameIndex, c[4 * k], c[4 * k + 1], c[4 * k + 2], c[4 * k + 3]));
+                return out;
+            }
+        }
         int w = f.width / 2, h = f.height / 2;
         int[] acc = new int[w * h];
         for (int k = 0; k < e.count; k++) {

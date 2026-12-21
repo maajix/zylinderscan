@@ -56,6 +56,63 @@ final class RosetteFinder {
 
     static List<Peak> sweep(List<ScanFrame> frames, List<EdgeMap> edges, List<Integer> use,
             double[] screw, double[] n0, double[] up0, double[] m0, int side, int maxEdgesPerFrame) {
+        Rows rows = rows(frames, edges, use, screw, n0, up0, m0, side, maxEdgesPerFrame);
+        int nb = (int) Math.ceil((B_MAX - B_MIN) / CELL), nc = (int) Math.ceil((C_MAX - C_MIN) / CELL);
+        int nr = R_MAX - R_MIN + 1;
+        int steps = (int) Math.round((S_MAX - S_MIN) / S_STEP) + 1;
+        // Sweep positions are independent: run them in parallel, each thread with its own accumulator.
+        List<List<Peak>> perStep = java.util.stream.IntStream.range(0, steps).parallel()
+                .mapToObj(k -> votes(side * (S_MIN + k * S_STEP), rows.data, rows.count, nb, nc, nr))
+                .collect(java.util.stream.Collectors.toList());
+        List<Peak> peaks = new ArrayList<>();
+        for (List<Peak> l : perStep) peaks.addAll(l);
+        return peaks;
+    }
+
+    /** The strongest peak score of sweep(...) (0 without peaks), without building the peaks where native code runs. */
+    static double strongest(List<ScanFrame> frames, List<EdgeMap> edges, List<Integer> use,
+            double[] screw, double[] n0, double[] up0, double[] m0, int side, int maxEdgesPerFrame) {
+        if (!Native.AVAILABLE) {
+            double best = 0;
+            for (Peak p : sweep(frames, edges, use, screw, n0, up0, m0, side, maxEdgesPerFrame)) best = Math.max(best, p.score());
+            return best;
+        }
+        Rows rows = rows(frames, edges, use, screw, n0, up0, m0, side, maxEdgesPerFrame);
+        int nb = (int) Math.ceil((B_MAX - B_MIN) / CELL), nc = (int) Math.ceil((C_MAX - C_MIN) / CELL);
+        int nr = R_MAX - R_MIN + 1;
+        int steps = (int) Math.round((S_MAX - S_MIN) / S_STEP) + 1;
+        double[] top = new double[steps];
+        java.util.stream.IntStream.range(0, steps).parallel().forEach(k -> {
+            double s = side * (S_MIN + k * S_STEP);
+            double[] out = new double[20];
+            if (Native.votes(s, rows.data, rows.count, nb, nc, nr, true, out) == 1) {
+                top[k] = out[0];
+            } else {
+                for (Peak p : votesAt(s, rows.data, rows.count, nb, nc, nr)) top[k] = Math.max(top[k], p.score());
+            }
+        });
+        double best = 0;
+        for (double v : top) best = Math.max(best, v);
+        return best;
+    }
+
+    private record Rows(double[] data, int count) {}
+
+    private static List<Peak> votes(double s, double[] rows, int nRows, int nb, int nc, int nr) {
+        if (Native.AVAILABLE) {
+            double[] out = new double[20];
+            int n = Native.votes(s, rows, nRows, nb, nc, nr, false, out);
+            if (n >= 0) {
+                List<Peak> here = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) here.add(new Peak(s, out[4 * i], out[4 * i + 1], out[4 * i + 2], out[4 * i + 3]));
+                return here;
+            }
+        }
+        return votesAt(s, rows, nRows, nb, nc, nr);
+    }
+
+    private static Rows rows(List<ScanFrame> frames, List<EdgeMap> edges, List<Integer> use,
+            double[] screw, double[] n0, double[] up0, double[] m0, int side, int maxEdgesPerFrame) {
         // Per edge: camera offset and ray components in (n, b, c), plus the ray one pixel along the edge tangent.
         // Rays as ScanFrame.ray and dot products as Geo.dot, written out without a temporary array per edge (the same
         // operations in the same order, so the same values); the tangent ray only for the edges the stride keeps.
@@ -73,6 +130,35 @@ final class RosetteFinder {
             double on = Geo.dot(co, n0) * 1000, ob = Geo.dot(co, up0) * 1000, oc = Geo.dot(co, m0) * 1000;
             double[] rm = f.rotation;
             double cx = f.cx, cy = f.cy, fx = f.fx, fy = f.fy;
+            if (Native.AVAILABLE) {
+                int most = Math.min(e.count, Math.max(maxEdgesPerFrame, 1));
+                while (rows.length < ROW * (nRows + most)) rows = java.util.Arrays.copyOf(rows, 2 * rows.length);
+                double[] p = new double[32];
+                p[0] = cx;
+                p[1] = cy;
+                p[2] = fx;
+                p[3] = fy;
+                System.arraycopy(rm, 0, p, 4, 9);
+                System.arraycopy(n0, 0, p, 13, 3);
+                System.arraycopy(up0, 0, p, 16, 3);
+                System.arraycopy(m0, 0, p, 19, 3);
+                p[22] = on;
+                p[23] = ob;
+                p[24] = oc;
+                p[25] = side;
+                p[26] = sMid;
+                p[27] = B_MIN - margin;
+                p[28] = B_MAX + margin;
+                p[29] = C_MIN - margin;
+                p[30] = C_MAX + margin;
+                p[31] = maxEdgesPerFrame;
+                int got = Native.rowsFrame(p, e.u, e.v, e.nx, e.ny, e.count, rows, nRows, rows.length / ROW - nRows);
+                if (got == -1) throw new IllegalArgumentException("zero vector");
+                if (got >= 0) {
+                    nRows += got;
+                    continue;
+                }
+            }
             if (mine.length < e.count) {
                 mine = new int[e.count];
                 mineD = new double[3 * e.count];
@@ -123,18 +209,7 @@ final class RosetteFinder {
                 rows[o + 8] = d0 * ma + d1 * mb + d2 * mc;
             }
         }
-        int nb = (int) Math.ceil((B_MAX - B_MIN) / CELL), nc = (int) Math.ceil((C_MAX - C_MIN) / CELL);
-        int nr = R_MAX - R_MIN + 1;
-        int steps = (int) Math.round((S_MAX - S_MIN) / S_STEP) + 1;
-        final double[] all = rows;
-        final int total = nRows;
-        // Sweep positions are independent: run them in parallel, each thread with its own accumulator.
-        List<List<Peak>> perStep = java.util.stream.IntStream.range(0, steps).parallel()
-                .mapToObj(k -> votesAt(side * (S_MIN + k * S_STEP), all, total, nb, nc, nr))
-                .collect(java.util.stream.Collectors.toList());
-        List<Peak> peaks = new ArrayList<>();
-        for (List<Peak> l : perStep) peaks.addAll(l);
-        return peaks;
+        return new Rows(rows, nRows);
     }
 
     /** Per thread: votes [radius][cell], best vote and radius per cell, 3x3 box; reused over the sweep positions. */

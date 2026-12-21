@@ -63,6 +63,7 @@ final class PoseRefiner {
     }
 
     private static final int[][] PAIRS = briefPairs();
+    private static final int[] PAIRS_FLAT = java.util.Arrays.stream(PAIRS).flatMapToInt(java.util.Arrays::stream).toArray();
 
     static Result refine(List<ScanFrame> frames) {
         long t0 = System.nanoTime();
@@ -80,14 +81,24 @@ final class PoseRefiner {
         int[] parent = new int[offset[n]];
         for (int k = 0; k < parent.length; k++) parent[k] = k;
         int pairs = 0, matches = 0;
+        List<int[]> pairList = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             for (int j : neighbours(frames, i)) {
                 if (j <= i && neighbours(frames, j).contains(i)) continue;   // each pair once
-                pairs++;
-                for (int[] m : match(frames.get(i), feats[i], frames.get(j), feats[j])) {
-                    union(parent, offset[i] + m[0], offset[j] + m[1]);
-                    matches++;
-                }
+                pairList.add(new int[]{i, j});
+            }
+        }
+        // Matching a pair reads only its two frames: all pairs at once, then the unions in the same order as before.
+        List<List<int[]>> pairMatches = java.util.stream.IntStream.range(0, pairList.size()).parallel()
+                .mapToObj(p -> match(frames.get(pairList.get(p)[0]), feats[pairList.get(p)[0]], frames.get(pairList.get(p)[1]),
+                        feats[pairList.get(p)[1]]))
+                .collect(java.util.stream.Collectors.toList());
+        for (int p = 0; p < pairList.size(); p++) {
+            int i = pairList.get(p)[0], j = pairList.get(p)[1];
+            pairs++;
+            for (int[] m : pairMatches.get(p)) {
+                union(parent, offset[i] + m[0], offset[j] + m[1]);
+                matches++;
             }
         }
         // Tracks: one observation per frame, at least three frames.
@@ -124,15 +135,24 @@ final class PoseRefiner {
         List<int[][]> kept = new ArrayList<>();
         List<double[][]> obsPx = new ArrayList<>();
         int lkFail = 0;
-        for (int[][] tr0 : tracks) {
-            int[][] tr = tr0;
+        // Each track's alignment reads only the images: all tracks at once, used below in track order.
+        double[][][] pxAll = new double[tracks.size()][][];
+        boolean[][] okAll = new boolean[tracks.size()][];
+        java.util.stream.IntStream.range(0, tracks.size()).parallel().forEach(t -> {
+            int[][] tr = tracks.get(t);
             double[][] px = new double[tr.length][];
             for (int q = 0; q < tr.length; q++) {
                 Features f = feats[tr[q][0]];
                 px[q] = new double[]{(f.u()[tr[q][1]] + 0.5) * HALF - 0.5, (f.v()[tr[q][1]] + 0.5) * HALF - 0.5};
             }
+            pxAll[t] = px;
+            if (LK) okAll[t] = align(frames, tr, px);
+        });
+        for (int t = 0; t < tracks.size(); t++) {
+            int[][] tr = tracks.get(t);
+            double[][] px = pxAll[t];
             if (LK) {
-                boolean[] ok = align(frames, tr, px);
+                boolean[] ok = okAll[t];
                 int good = 0;
                 for (boolean b : ok) if (b) good++;
                 lkFail += tr.length - good;
@@ -208,6 +228,14 @@ final class PoseRefiner {
     // ---------------------------------------------------------------- features
 
     private static Features detect(ScanFrame f) {
+        if (Native.AVAILABLE && HALF == 2) {
+            int cap = GRID_X * GRID_Y * PER_CELL;
+            float[] us = new float[cap], vs = new float[cap];
+            long[] desc = new long[4 * cap];
+            int m = Native.detect(f.gray, f.width, f.height, new int[]{GRID_X, GRID_Y, PER_CELL, BORDER}, MIN_SCORE_REL,
+                    PAIRS_FLAT, us, vs, desc);
+            if (m >= 0) return new Features(Arrays.copyOf(us, m), Arrays.copyOf(vs, m), Arrays.copyOf(desc, 4 * m));
+        }
         int w = f.width / HALF, h = f.height / HALF;
         float[] img = new float[w * h];
         for (int y = 0; y < h; y++) {
@@ -379,80 +407,91 @@ final class PoseRefiner {
      */
     private static int extend(List<ScanFrame> frames, double[][] rot, double[][] cen, List<double[]> pts,
             List<int[][]> tracks, List<double[][]> obs) {
-        int n = frames.size(), added = 0, r = LK_R, side = 2 * r + 1, cnt = side * side;
+        // Tracks are independent here (poses and points stay fixed): all at once, applied in track order.
+        int m = tracks.size();
+        Object[][] grown = new Object[m][];
+        java.util.stream.IntStream.range(0, m).parallel()
+                .forEach(k -> grown[k] = extendTrack(frames, rot, cen, tracks.get(k), obs.get(k), pts.get(k)));
+        int added = 0;
+        for (int k = 0; k < m; k++) {
+            if (grown[k] == null) continue;
+            int[][] nt = (int[][]) grown[k][0];
+            tracks.set(k, nt);
+            obs.set(k, (double[][]) grown[k][1]);
+            added += nt.length - (int) grown[k][2];
+        }
+        return added;
+    }
+
+    /** The new observations of one track for extend: {tracks, observations, old length}, or null when none. */
+    private static Object[] extendTrack(List<ScanFrame> frames, double[][] rot, double[][] cen, int[][] tr, double[][] px,
+            double[] x) {
+        int n = frames.size(), r = LK_R, side = 2 * r + 1, cnt = side * side;
         double[] t = new double[cnt], tx = new double[cnt], ty = new double[cnt], im = new double[cnt];
-        for (int k = 0; k < tracks.size(); k++) {
-            int[][] tr = tracks.get(k);
-            double[][] px = obs.get(k);
-            double[] x = pts.get(k);
-            boolean[] in = new boolean[n];
-            for (int[] o : tr) in[o[0]] = true;
-            List<int[]> newObs = new ArrayList<>();
-            List<double[]> newPx = new ArrayList<>();
-            for (int j = 0; j < n; j++) {
-                if (in[j]) continue;
-                ScanFrame f = frames.get(j);
-                double[] p = camPoint(rot[j], cen[j], x);
-                if (p[2] >= -0.03) continue;
-                double u = f.cx - f.fx * p[0] / p[2], v = f.cy + f.fy * p[1] / p[2];
-                if (u < r + 4 || v < r + 4 || u > f.width - r - 5 || v > f.height - r - 5) continue;
-                double[] dj = Geo.unit(Geo.sub(x, cen[j]));
-                int bestQ = -1;
-                double bestAng = EXT_MAX_DEG;
-                for (int q = 0; q < tr.length; q++) {
-                    double a = Geo.angleDeg(dj, Geo.unit(Geo.sub(x, cen[tr[q][0]])));
-                    if (a < bestAng) { bestAng = a; bestQ = q; }
-                }
-                if (bestQ < 0) continue;
-                ScanFrame fr = frames.get(tr[bestQ][0]);
-                if (!patch(fr, px[bestQ][0], px[bestQ][1], r, t, tx, ty) || !normalise(t, tx, ty)) continue;
-                double h00 = 0, h01 = 0, h11 = 0;
-                for (int z = 0; z < cnt; z++) { h00 += tx[z] * tx[z]; h01 += tx[z] * ty[z]; h11 += ty[z] * ty[z]; }
-                double det = h00 * h11 - h01 * h01, tr2 = (h00 + h11) * 0.5, disc = Math.sqrt(Math.max(0, tr2 * tr2 - det));
-                if (det <= 0 || (tr2 - disc) < LK_MIN_EIG * (tr2 + disc)) continue;
-                double u0 = u, v0 = v;
-                boolean conv = false;
-                for (int it = 0; it < 20; it++) {
-                    if (!patch(f, u, v, r, im, null, null)) break;
-                    double mean = 0, sq = 0;
-                    for (double a : im) mean += a;
-                    mean /= cnt;
-                    for (double a : im) sq += (a - mean) * (a - mean);
-                    double sd = Math.sqrt(sq / cnt);
-                    if (sd < 1e-3) break;
-                    double b0 = 0, b1 = 0;
-                    for (int z = 0; z < cnt; z++) {
-                        double e = (im[z] - mean) / sd - t[z];
-                        b0 += tx[z] * e;
-                        b1 += ty[z] * e;
-                    }
-                    double du = (h11 * b0 - h01 * b1) / det, dv = (h00 * b1 - h01 * b0) / det;
-                    u -= du;
-                    v -= dv;
-                    if (Math.hypot(u - u0, v - v0) > LK_MAX_MOVE) break;
-                    if (Math.abs(du) < 0.01 && Math.abs(dv) < 0.01) { conv = true; break; }
-                }
-                if (!conv || !patch(f, u, v, r, im, null, null)) continue;
-                double mean = 0, sq = 0, c = 0;
+        boolean[] in = new boolean[n];
+        for (int[] o : tr) in[o[0]] = true;
+        List<int[]> newObs = new ArrayList<>();
+        List<double[]> newPx = new ArrayList<>();
+        for (int j = 0; j < n; j++) {
+            if (in[j]) continue;
+            ScanFrame f = frames.get(j);
+            double[] p = camPoint(rot[j], cen[j], x);
+            if (p[2] >= -0.03) continue;
+            double u = f.cx - f.fx * p[0] / p[2], v = f.cy + f.fy * p[1] / p[2];
+            if (u < r + 4 || v < r + 4 || u > f.width - r - 5 || v > f.height - r - 5) continue;
+            double[] dj = Geo.unit(Geo.sub(x, cen[j]));
+            int bestQ = -1;
+            double bestAng = EXT_MAX_DEG;
+            for (int q = 0; q < tr.length; q++) {
+                double a = Geo.angleDeg(dj, Geo.unit(Geo.sub(x, cen[tr[q][0]])));
+                if (a < bestAng) { bestAng = a; bestQ = q; }
+            }
+            if (bestQ < 0) continue;
+            ScanFrame fr = frames.get(tr[bestQ][0]);
+            if (!patch(fr, px[bestQ][0], px[bestQ][1], r, t, tx, ty) || !normalise(t, tx, ty)) continue;
+            double h00 = 0, h01 = 0, h11 = 0;
+            for (int z = 0; z < cnt; z++) { h00 += tx[z] * tx[z]; h01 += tx[z] * ty[z]; h11 += ty[z] * ty[z]; }
+            double det = h00 * h11 - h01 * h01, tr2 = (h00 + h11) * 0.5, disc = Math.sqrt(Math.max(0, tr2 * tr2 - det));
+            if (det <= 0 || (tr2 - disc) < LK_MIN_EIG * (tr2 + disc)) continue;
+            double u0 = u, v0 = v;
+            boolean conv = false;
+            for (int it = 0; it < 20; it++) {
+                if (!patch(f, u, v, r, im, null, null)) break;
+                double mean = 0, sq = 0;
                 for (double a : im) mean += a;
                 mean /= cnt;
                 for (double a : im) sq += (a - mean) * (a - mean);
                 double sd = Math.sqrt(sq / cnt);
-                if (sd < 1e-3) continue;
-                for (int z = 0; z < cnt; z++) c += (im[z] - mean) / sd * t[z];
-                if (c / cnt < EXT_NCC) continue;
-                newObs.add(new int[]{j, -1});
-                newPx.add(new double[]{u, v});
+                if (sd < 1e-3) break;
+                double b0 = 0, b1 = 0;
+                for (int z = 0; z < cnt; z++) {
+                    double e = (im[z] - mean) / sd - t[z];
+                    b0 += tx[z] * e;
+                    b1 += ty[z] * e;
+                }
+                double du = (h11 * b0 - h01 * b1) / det, dv = (h00 * b1 - h01 * b0) / det;
+                u -= du;
+                v -= dv;
+                if (Math.hypot(u - u0, v - v0) > LK_MAX_MOVE) break;
+                if (Math.abs(du) < 0.01 && Math.abs(dv) < 0.01) { conv = true; break; }
             }
-            if (newObs.isEmpty()) continue;
-            int[][] nt = Arrays.copyOf(tr, tr.length + newObs.size());
-            double[][] np = Arrays.copyOf(px, px.length + newObs.size());
-            for (int z = 0; z < newObs.size(); z++) { nt[tr.length + z] = newObs.get(z); np[px.length + z] = newPx.get(z); }
-            tracks.set(k, nt);
-            obs.set(k, np);
-            added += newObs.size();
+            if (!conv || !patch(f, u, v, r, im, null, null)) continue;
+            double mean = 0, sq = 0, c = 0;
+            for (double a : im) mean += a;
+            mean /= cnt;
+            for (double a : im) sq += (a - mean) * (a - mean);
+            double sd = Math.sqrt(sq / cnt);
+            if (sd < 1e-3) continue;
+            for (int z = 0; z < cnt; z++) c += (im[z] - mean) / sd * t[z];
+            if (c / cnt < EXT_NCC) continue;
+            newObs.add(new int[]{j, -1});
+            newPx.add(new double[]{u, v});
         }
-        return added;
+        if (newObs.isEmpty()) return null;
+        int[][] nt = Arrays.copyOf(tr, tr.length + newObs.size());
+        double[][] np = Arrays.copyOf(px, px.length + newObs.size());
+        for (int z = 0; z < newObs.size(); z++) { nt[tr.length + z] = newObs.get(z); np[px.length + z] = newPx.get(z); }
+        return new Object[]{nt, np, tr.length};
     }
 
     /** Bilinear patch of radius r around (u, v); gradients of the patch when gx/gy are given. False near the border. */
@@ -639,15 +678,20 @@ final class PoseRefiner {
         double[][] px = new double[3][3], jcam = new double[2][6];
         double[] p = new double[3], r = new double[2];
         double[][] rts = new double[n][];
+        NativeTracks nt = Native.AVAILABLE ? NativeTracks.of(frames, tracks, obs) : null;
         int it;
         for (it = 0; it < 30; it++) {
-            double[][] s = new double[dim][dim];
-            double[] g = new double[dim];
-            double[][][] vInv = new double[m][][];
+            double[][] vInv = new double[m][];   // 3x3, row-major
             double[][] gp = new double[m][];
             // Per point: the frames of its blocks in first-seen order and the 6x3 blocks W (camera x point), 18 each.
             int[][] wFrames = new int[m][], wSeq = new int[m][];
             double[][] wVals = new double[m][];
+            double[] dx = null;
+            int nat = nt == null ? -1 : nativeStep(nt, rot, cen, prior, rot0, pts, lambda, fixPoses, vInv, gp, wFrames, wSeq, wVals);
+            if (nat == 0) dx = nt.dx;
+            if (nat < 0) {
+            double[][] s = new double[dim][dim];
+            double[] g = new double[dim];
             for (int i = 0; i < n; i++) rts[i] = Geo.transpose(rot[i]);
             for (int k = 0; k < m; k++) {
                 double[][] v = new double[3][3];
@@ -722,7 +766,7 @@ final class PoseRefiner {
                     }
                 }
                 for (int a = 0; a < 3; a++) v[a][a] += 1e-9 + lambda * v[a][a];
-                vInv[k] = inv3(v);
+                vInv[k] = flat(inv3(v));
                 gp[k] = gpk;
                 wFrames[k] = cnt == wf.length ? wf : Arrays.copyOf(wf, cnt);
                 wSeq[k] = nseq == seq.length ? seq : Arrays.copyOf(seq, nseq);
@@ -753,7 +797,7 @@ final class PoseRefiner {
             for (int k = 0; k < m; k++) {
                 int[] wf = wFrames[k];
                 int cnt = wf.length;
-                double[] wb = wVals[k], vi = flat(vInv[k]), gpk = gp[k];
+                double[] wb = wVals[k], vi = vInv[k], gpk = gp[k];
                 if (wvk.length < 18 * cnt) wvk = new double[18 * cnt];
                 for (int z = 0; z < cnt; z++) {
                     int o = 18 * z;
@@ -785,7 +829,8 @@ final class PoseRefiner {
                     }
                 }
             }
-            double[] dx = cholSolve(s, g);
+            dx = cholSolve(s, g);
+            }
             if (dx == null) { lambda *= 10; continue; }
             // Back-substitute points: dX = V^-1 (gp - W^T dcam), all with the sign of a Gauss-Newton step (-).
             double[][] rotN = new double[n][], cenN = new double[n][];
@@ -809,7 +854,7 @@ final class PoseRefiner {
                         rhs[b] -= acc;
                     }
                 }
-                double[] d = Geo.mul(flat(vInv[k]), rhs);
+                double[] d = Geo.mul(vInv[k], rhs);
                 ptsN.add(Geo.sub(pts.get(k), d));
             }
             double costN = cost(frames, rotN, cenN, prior, rot0, ptsN, tracks, obs);
@@ -826,6 +871,70 @@ final class PoseRefiner {
             }
         }
         return new double[]{it, robustRms(frames, rot, cen, pts, tracks, obs)};
+    }
+
+    /** Tracks and observations of one adjust call, flat for Native.adjustStep; dx is the step's output. */
+    private record NativeTracks(int n, int m, double[] intr, int[] start, int[] frame, double[] px, double[] dx) {
+        static NativeTracks of(List<ScanFrame> frames, List<int[][]> tracks, List<double[][]> obs) {
+            int n = frames.size(), m = tracks.size();
+            int[] start = new int[m + 1];
+            for (int k = 0; k < m; k++) start[k + 1] = start[k] + tracks.get(k).length;
+            int[] frame = new int[start[m]];
+            double[] px = new double[2 * start[m]];
+            for (int k = 0; k < m; k++) {
+                int[][] tr = tracks.get(k);
+                double[][] ob = obs.get(k);
+                for (int q = 0; q < tr.length; q++) {
+                    frame[start[k] + q] = tr[q][0];
+                    px[2 * (start[k] + q)] = ob[q][0];
+                    px[2 * (start[k] + q) + 1] = ob[q][1];
+                }
+            }
+            double[] intr = new double[4 * n];
+            for (int i = 0; i < n; i++) {
+                ScanFrame f = frames.get(i);
+                intr[4 * i] = f.fx;
+                intr[4 * i + 1] = f.fy;
+                intr[4 * i + 2] = f.cx;
+                intr[4 * i + 3] = f.cy;
+            }
+            return new NativeTracks(n, m, intr, start, frame, px, new double[6 * n]);
+        }
+    }
+
+    /**
+     * The normal equations, priors, damping, Schur complement and Cholesky solve of one adjust step in C (the same
+     * operations in the same order as the Java code in adjust). Fills the per-point outputs; returns 0 (step in
+     * nt.dx), 1 (not positive definite) or -1 (not run: use the Java code).
+     */
+    private static int nativeStep(NativeTracks nt, double[][] rot, double[][] cen, double[][] prior, double[][] rot0,
+            List<double[]> pts, double lambda, boolean fixPoses, double[][] vInv, double[][] gp, int[][] wFrames,
+            int[][] wSeq, double[][] wVals) {
+        int n = nt.n, m = nt.m, tot = nt.start[m];
+        double[] rotF = new double[9 * n], cenF = new double[3 * n], ptsF = new double[3 * m], dcs = new double[3 * n],
+                drs = new double[3 * n];
+        for (int i = 0; i < n; i++) {
+            System.arraycopy(rot[i], 0, rotF, 9 * i, 9);
+            System.arraycopy(cen[i], 0, cenF, 3 * i, 3);
+            System.arraycopy(Geo.sub(cen[i], prior[i]), 0, dcs, 3 * i, 3);
+            System.arraycopy(logRot(Geo.matMul(Geo.transpose(rot0[i]), rot[i])), 0, drs, 3 * i, 3);
+        }
+        for (int k = 0; k < m; k++) System.arraycopy(pts.get(k), 0, ptsF, 3 * k, 3);
+        double wp = 1 / (PRIOR_POS_M * PRIOR_POS_M), wr = 1 / (PRIOR_ROT_RAD * PRIOR_ROT_RAD);
+        double[] vInvF = new double[9 * m], gpF = new double[3 * m], wValsF = new double[18 * tot];
+        int[] wfF = new int[tot], wCnt = new int[m], wSeqF = new int[tot], wSeqCnt = new int[m];
+        int r = Native.adjustStep(n, m, nt.intr, rotF, cenF, ptsF, nt.start, nt.frame, nt.px, dcs, drs,
+                new double[]{lambda, HUBER_PX, wr, wp}, fixPoses, nt.dx, vInvF, gpF, wfF, wCnt, wSeqF, wSeqCnt, wValsF);
+        if (r < 0) return -1;
+        for (int k = 0; k < m; k++) {
+            int st = nt.start[k];
+            vInv[k] = Arrays.copyOfRange(vInvF, 9 * k, 9 * k + 9);
+            gp[k] = Arrays.copyOfRange(gpF, 3 * k, 3 * k + 3);
+            wFrames[k] = Arrays.copyOfRange(wfF, st, st + wCnt[k]);
+            wSeq[k] = Arrays.copyOfRange(wSeqF, st, st + wSeqCnt[k]);
+            wVals[k] = Arrays.copyOfRange(wValsF, 18 * st, 18 * nt.start[k + 1]);
+        }
+        return r;
     }
 
     /**

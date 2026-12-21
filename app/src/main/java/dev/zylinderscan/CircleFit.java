@@ -2,6 +2,7 @@ package dev.zylinderscan;
 
 import dev.zylinderscan.CylinderAnalyzer.Circle3;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -87,6 +88,36 @@ final class CircleFit {
         return (best - half + delta) * 0.5;
     }
 
+    /** support for each circle, in C when available. */
+    static double[] supportAll(List<Circle3> circles, List<ScanFrame> frames, int samples) {
+        double[] out = new double[circles.size()];
+        if (Native.AVAILABLE) {
+            Native.Frames nf = Native.Frames.of(frames);
+            double[] c = new double[7 * circles.size()];
+            for (int i = 0; i < circles.size(); i++) {
+                Circle3 ci = circles.get(i);
+                System.arraycopy(ci.center(), 0, c, 7 * i, 3);
+                System.arraycopy(ci.normal(), 0, c, 7 * i + 3, 3);
+                c[7 * i + 6] = ci.radius();
+            }
+            // Circles are independent: chunks in parallel.
+            int nc = circles.size(), chunk = Math.max(1, (nc + 7) / 8);
+            int[] status = new int[(nc + chunk - 1) / chunk];
+            java.util.stream.IntStream.range(0, status.length).parallel().forEach(q -> {
+                int from = q * chunk, to = Math.min(nc, from + chunk);
+                double[] part = new double[to - from];
+                status[q] = Native.support(nf.geo(), nf.wh(), nf.gray(), nf.n(), Arrays.copyOfRange(c, 7 * from, 7 * to),
+                        to - from, Native.trig(samples), samples, part);
+                if (status[q] == 0) System.arraycopy(part, 0, out, from, to - from);
+            });
+            boolean ok = true;
+            for (int st : status) ok &= st == 0;
+            if (ok) return out;
+        }
+        for (int i = 0; i < out.length; i++) out[i] = support(circles.get(i), frames, samples);
+        return out;
+    }
+
     /** Sum of the gradient component along the projected circle normal, over frames and samples (edge evidence). */
     static double support(Circle3 circle, List<ScanFrame> frames, int samples) {
         double sum = 0;
@@ -127,10 +158,19 @@ final class CircleFit {
         double rms = Double.NaN;
         int used = 0, usedFrames = 0;
         double sigmaN = Double.NaN, sigmaC = Double.NaN;
+        Native.Frames nf = Native.AVAILABLE ? Native.Frames.of(frames) : null;
         for (double window : windows) {
             List<Obs> obs = new ArrayList<>();
             java.util.Set<ScanFrame> seen = new java.util.HashSet<>();
-            for (ScanFrame f : frames) {
+            NObs no = nf == null ? null : NObs.gather(nf, samples, center, normal, radius, window, minStep, preferOutwardM);
+            if (no != null) {
+                for (int j = 0; j < no.m; j++) {
+                    ScanFrame f = frames.get(no.frame[j]);
+                    obs.add(new Obs(f, 2 * Math.PI * no.k[j] / samples, no.d[4 * j], no.d[4 * j + 1], no.d[4 * j + 2], no.d[4 * j + 3]));
+                    seen.add(f);
+                }
+            }
+            for (ScanFrame f : no != null ? List.<ScanFrame>of() : frames) {
                 for (int k = 0; k < samples; k++) {
                     double th = 2 * Math.PI * k / samples;
                     double[] p = f.project(point(center, normal, radius, th));
@@ -161,20 +201,22 @@ final class CircleFit {
             double[] refNormal = normal;
             double[][] refBasis = Geo.basis(refNormal);
             double lambda = 1e-3;
-            double[] res = residuals(params, refNormal, refBasis, obs);
+            double[] res = residuals(params, refNormal, refBasis, obs, no);
             double scaleSigma = robustSigma(res);
             for (int iter = 0; iter < 12; iter++) {
                 double c = Math.max(1.0, 4.685 * scaleSigma);
                 double[] w = tukey(res, c);
                 double cost = cost(res, w);
-                double[][] jac = jacobian(params, refNormal, refBasis, obs, res);
                 double[][] a = new double[6][6];
                 double[] g = new double[6];
-                for (int j = 0; j < res.length; j++) {
-                    if (w[j] == 0) continue;
-                    for (int r = 0; r < 6; r++) {
-                        g[r] += w[j] * jac[j][r] * res[j];
-                        for (int s = 0; s < 6; s++) a[r][s] += w[j] * jac[j][r] * jac[j][s];
+                if (no == null || !no.normal(params, refNormal, refBasis, res, w, a, g)) {
+                    double[][] jac = jacobian(params, refNormal, refBasis, obs, res);
+                    for (int j = 0; j < res.length; j++) {
+                        if (w[j] == 0) continue;
+                        for (int r = 0; r < 6; r++) {
+                            g[r] += w[j] * jac[j][r] * res[j];
+                            for (int s = 0; s < 6; s++) a[r][s] += w[j] * jac[j][r] * jac[j][s];
+                        }
                     }
                 }
                 if (fixNormal) {
@@ -203,7 +245,7 @@ final class CircleFit {
                     }
                     double[] trial = params.clone();
                     for (int r = 0; r < 6; r++) trial[r] += step[r];
-                    double[] trialRes = residuals(trial, refNormal, refBasis, obs);
+                    double[] trialRes = residuals(trial, refNormal, refBasis, obs, no);
                     if (cost(trialRes, w) < cost) {
                         params = trial;
                         res = trialRes;
@@ -234,11 +276,13 @@ final class CircleFit {
             }
             rms = Math.sqrt(sr / Math.max(sw, 1e-9));
             used = inl;
-            double[][] jac = jacobian(params, refNormal, refBasis, obs, res);
             double[][] a = new double[6][6];
-            for (int j = 0; j < res.length; j++) {
-                if (w[j] == 0) continue;
-                for (int r = 0; r < 6; r++) for (int s = 0; s < 6; s++) a[r][s] += w[j] * jac[j][r] * jac[j][s];
+            if (no == null || !no.normal(params, refNormal, refBasis, res, w, a, new double[6])) {
+                double[][] jac = jacobian(params, refNormal, refBasis, obs, res);
+                for (int j = 0; j < res.length; j++) {
+                    if (w[j] == 0) continue;
+                    for (int r = 0; r < 6; r++) for (int s = 0; s < 6; s++) a[r][s] += w[j] * jac[j][r] * jac[j][s];
+                }
             }
             double[] cov3 = inverseDiagonal(a, rms * rms);
             sigmaN = cov3 == null ? Double.NaN : Math.toDegrees(Math.sqrt(Math.max(cov3[3], cov3[4])));
@@ -258,6 +302,58 @@ final class CircleFit {
         return Geo.unit(new double[]{refNormal[0] + p[3] * refBasis[0][0] + p[4] * refBasis[1][0],
                 refNormal[1] + p[3] * refBasis[0][1] + p[4] * refBasis[1][1],
                 refNormal[2] + p[3] * refBasis[0][2] + p[4] * refBasis[1][2]});
+    }
+
+    /** The observations of one window for the native kernels (the same values and order as the Java loop). */
+    private static final class NObs {
+        final Native.Frames f;
+        final double[] trig;
+        final int[] frame, k;
+        final double[] d;
+        final int m;
+
+        private NObs(Native.Frames f, double[] trig, int[] frame, int[] k, double[] d, int m) {
+            this.f = f;
+            this.trig = trig;
+            this.frame = frame;
+            this.k = k;
+            this.d = d;
+            this.m = m;
+        }
+
+        static NObs gather(Native.Frames f, int samples, double[] center, double[] normal, double radius, double window,
+                double minStep, double preferOutwardM) {
+            int cap = f.n() * samples;
+            int[] frame = new int[cap], k = new int[cap];
+            double[] d = new double[4 * cap];
+            double[] trig = Native.trig(samples);
+            int m = Native.circleGather(f.geo(), f.wh(), f.gray(), f.n(), new double[]{center[0], center[1], center[2],
+                    normal[0], normal[1], normal[2], radius, window, minStep, preferOutwardM}, trig, samples, frame, k, d);
+            return m < 0 ? null : new NObs(f, trig, frame, k, d, m);
+        }
+
+        private static double[] flat(double[][] b) {
+            return new double[]{b[0][0], b[0][1], b[0][2], b[1][0], b[1][1], b[1][2]};
+        }
+
+        double[] residuals(double[] p, double[] refNormal, double[][] refBasis) {
+            double[] out = new double[m];
+            return Native.circleSolve(0, f.geo(), f.n(), frame, k, d, m, trig, p, refNormal, flat(refBasis), null, null,
+                    out, null, null) == 0 ? out : null;
+        }
+
+        boolean normal(double[] p, double[] refNormal, double[][] refBasis, double[] base, double[] w, double[][] a, double[] g) {
+            double[] af = new double[36];
+            if (Native.circleSolve(1, f.geo(), f.n(), frame, k, d, m, trig, p, refNormal, flat(refBasis), base, w, null,
+                    af, g) != 0) return false;
+            for (int r = 0; r < 6; r++) System.arraycopy(af, 6 * r, a[r], 0, 6);
+            return true;
+        }
+    }
+
+    private static double[] residuals(double[] p, double[] refNormal, double[][] refBasis, List<Obs> obs, NObs no) {
+        double[] r = no == null ? null : no.residuals(p, refNormal, refBasis);
+        return r != null ? r : residuals(p, refNormal, refBasis, obs);
     }
 
     private static double[] residuals(double[] p, double[] refNormal, double[][] refBasis, List<Obs> obs) {
