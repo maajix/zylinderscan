@@ -608,10 +608,7 @@ final class ScanArchive {
             Log.i(TAG, "Analysis took " + analysisMs + " ms (poses " + refineMs + " ms) for " + analysisFrames.size() + " frames; " + poses.note());
             if (measurement != null) {
                 String note = String.format(Locale.ROOT, "%s, %d ms | ", poses.note(), refineMs);
-                return new CylinderAnalyzer.Measurement(measurement.ok(), measurement.failure(), measurement.leftMm(),
-                        measurement.rightMm(), measurement.arcoreLeftMm(), measurement.arcoreRightMm(), measurement.scale(),
-                        measurement.screw(), measurement.leftFace(), measurement.rightFace(), measurement.axis(),
-                        measurement.overviewFrame(), note + (measurement.diagnostics() == null ? "" : measurement.diagnostics()));
+                return measurement.withDiagnostics(note + (measurement.diagnostics() == null ? "" : measurement.diagnostics()));
             }
             return CylinderAnalyzer.Measurement.failed("Auswertung fehlgeschlagen.", "analyzer returned null");
         } catch (RuntimeException | OutOfMemoryError | StackOverflowError e) {

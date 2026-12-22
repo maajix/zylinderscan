@@ -40,14 +40,26 @@ final class CylinderAnalyzer {
      * analysis.json.
      * ok: no doubt. Otherwise failure names the doubts; leftMm/rightMm still hold every length that could be
      * computed (NaN only where nothing was found), so the app can show uncertain values instead of none.
+     * faceAngleDeg: angle between the two fitted face normals, NaN with fewer than two faces.
      */
     record Measurement(boolean ok, String failure, double leftMm, double rightMm,
             double arcoreLeftMm, double arcoreRightMm, double scale,
             Circle3 screw, Circle3 leftFace, Circle3 rightFace, double[] axis,
-            int overviewFrame, String diagnostics) {
+            int overviewFrame, String diagnostics, double faceAngleDeg) {
         static Measurement failed(String reason, String diagnostics) {
             return new Measurement(false, reason, Double.NaN, Double.NaN, Double.NaN, Double.NaN, Double.NaN,
-                    null, null, null, null, -1, diagnostics);
+                    null, null, null, null, -1, diagnostics, Double.NaN);
+        }
+
+        Measurement withDiagnostics(String text) {
+            return new Measurement(ok, failure, leftMm, rightMm, arcoreLeftMm, arcoreRightMm, scale, screw, leftFace,
+                    rightFace, axis, overviewFrame, text, faceAngleDeg);
+        }
+
+        /** The same values with one more doubt. */
+        Measurement withDoubt(String doubt) {
+            return new Measurement(false, failure == null ? doubt : failure + " " + doubt, leftMm, rightMm, arcoreLeftMm,
+                    arcoreRightMm, scale, screw, leftFace, rightFace, axis, overviewFrame, diagnostics, faceAngleDeg);
         }
     }
 
@@ -80,11 +92,24 @@ final class CylinderAnalyzer {
             java.util.concurrent.Future<Prepared> prepared) {
         StringBuilder diag = new StringBuilder();
         try {
-            return run(frames, screwDiameterMm, points, tap, diag, prepared);
+            return skewChecked(run(frames, screwDiameterMm, points, tap, diag, prepared));
         } catch (RuntimeException e) {
             return Measurement.failed("Auswertung fehlgeschlagen (" + e.getClass().getSimpleName() + ").",
                     diag + " exception=" + e);
         }
+    }
+
+    /**
+     * Adds the doubt for faces between WARN_FACE_ANGLE_DEG and MAX_FACE_ANGLE_DEG apart (measure() names larger angles).
+     * Only on the final result: a doubt inside measure() would change which sweep direction wins, and so the values.
+     */
+    private static Measurement skewChecked(Measurement m) {
+        if (!(m.faceAngleDeg() > WARN_FACE_ANGLE_DEG) || m.faceAngleDeg() > MAX_FACE_ANGLE_DEG) return m;
+        return m.withDoubt(notParallel(m.faceAngleDeg()));
+    }
+
+    private static String notParallel(double angleDeg) {
+        return fmt("Beschläge nicht parallel erkannt (%.1f°).", angleDeg);
     }
 
     /** Per-frame edges and screw candidates: they depend only on the images, not on the poses. */
@@ -249,8 +274,7 @@ final class CylinderAnalyzer {
         String note = search + fmt(" %s (penalty kept %.2f turned %.2f)", useTurn ? "used" : "rejected", pKept, pTurn);
         diag.setLength(0);
         diag.append(useTurn ? diagTurned : diagKept);
-        return new Measurement(m.ok(), m.failure(), m.leftMm(), m.rightMm(), m.arcoreLeftMm(), m.arcoreRightMm(), m.scale(),
-                m.screw(), m.leftFace(), m.rightFace(), m.axis(), m.overviewFrame(), m.diagnostics() + note);
+        return m.withDiagnostics(m.diagnostics() + note);
     }
 
     /** The value of a background task; its own exception (not a wrapper) when it failed. */
@@ -475,6 +499,7 @@ final class CylinderAnalyzer {
         // The formal normal sigma ignores systematic errors (a knob hiding part of the rim, a chamfer); inflate it
         // with the fit rms so a clean, well-covered rim dominates.
         double[] axis;
+        double faceAngle = Double.NaN;
         if (faces[0] != null && faces[1] != null) {
             double[] nl = orient(faces[0].normal(), n0), nr = orient(faces[1].normal(), n0);
             double sl = Geo.rad(Math.max(0.05, finite(faceSigN[0], 1)) * Math.max(1, faceRms[0] / 0.15));
@@ -487,8 +512,9 @@ final class CylinderAnalyzer {
             }
             axis = Geo.unit(axisSum);
             double angleLR = Geo.angleDeg(nl, nr);
+            faceAngle = angleLR;
             diag.append(fmt(" | angle(nL,nR)=%.2fdeg angle(axis,line)=%.2fdeg", angleLR, Geo.angleDeg(axis, line)));
-            if (angleLR > MAX_FACE_ANGLE_DEG) unsure.add(fmt("Beschläge nicht parallel erkannt (%.1f°).", angleLR));
+            if (angleLR > MAX_FACE_ANGLE_DEG) unsure.add(notParallel(angleLR));
         } else {
             axis = orient((faces[0] != null ? faces[0] : faces[1]).normal(), n0);
             diag.append(fmt(" | axis from one side, angle(axis,n0)=%.2fdeg", Geo.angleDeg(axis, n0)));
@@ -661,7 +687,7 @@ final class CylinderAnalyzer {
         if (outside(left) || outside(right)) unsure.add("Maße unplausibel.");
         int overview = overviewFrame(frames, m0, sc, faces);
         return new Measurement(unsure.isEmpty(), unsure.isEmpty() ? null : String.join(" ", unsure), left, right,
-                arLeft, arRight, scale, screw.fit().circle(), faces[0], faces[1], axis, overview, diag.toString());
+                arLeft, arRight, scale, screw.fit().circle(), faces[0], faces[1], axis, overview, diag.toString(), faceAngle);
     }
 
     /** Cylinder axis height above the fixing screw (gravity up), mm. */
@@ -685,8 +711,13 @@ final class CylinderAnalyzer {
     static final double MIN_SCALE = 0.90, MAX_SCALE = 1.10;
     /** The tapped screw: the fitted head centre nearest to the tap ray, at most this far from it (metres). */
     static final double TAP_MAX_M = 0.008;
-    /** Both fittings sit on the parallel door faces. */
+    /** Both fittings sit on the parallel door faces: beyond this the fits disagree (also counts against the sweep direction). */
     static final double MAX_FACE_ANGLE_DEG = 3;
+    /**
+     * From here the values are shown as uncertain. Eight accepted scans of one door: six between 0.0 and 1.3 degrees, and
+     * the two above (1.7 and 2.1) were the furthest off on the left (4 and 5 mm against a folding rule).
+     */
+    static final double WARN_FACE_ANGLE_DEG = 1.5;
     static boolean CAP_SEARCH = true;
     static final double CAP_FROM_MM = 3, CAP_TO_MM = 60, CAP_STEP_MM = 0.5, CAP_MAX_MM = 16, CAP_CELL_MM = 0.75;
     static final double CAP_MIN_WIDTH_MM = 22;

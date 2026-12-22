@@ -270,7 +270,7 @@ final class DemoScan {
         CylinderAnalyzer.Circle3 right = new CylinderAnalyzer.Circle3(
                 Geo.v(0, 0.0352, -0.355), Geo.v(0, 1, 0), 0.026);
         CylinderAnalyzer.Measurement m = new CylinderAnalyzer.Measurement(true, null, 30.4, 35.2, 31.0, 35.9,
-                0.981, screw, left, right, Geo.v(0, 1, 0), 0, "demo");
+                0.981, screw, left, right, Geo.v(0, 1, 0), 0, "demo", 0);
         return ResultOverlay.render(frame, m, 1);
     }
 
