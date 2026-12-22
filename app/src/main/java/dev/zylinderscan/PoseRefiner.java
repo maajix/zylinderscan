@@ -1017,31 +1017,6 @@ final class PoseRefiner {
         return removed;
     }
 
-    /** Host diagnostics: residual median/p25/p75, mean (du, dv) of the inliers and the slope of du over u and dv over v. */
-    static String residualStats(List<ScanFrame> frames, double[][] rot, double[][] cen, List<double[]> pts,
-            List<int[][]> tracks, List<double[][]> obs) {
-        List<Double> r = new ArrayList<>();
-        double su = 0, sv = 0, n = 0, cuu = 0, cu = 0, cuu2 = 0, cvv = 0, cv = 0, cvv2 = 0;
-        for (int k = 0; k < tracks.size(); k++) {
-            for (int q = 0; q < tracks.get(k).length; q++) {
-                int i = tracks.get(k)[q][0];
-                ScanFrame f = frames.get(i);
-                double[] p = camPoint(rot[i], cen[i], pts.get(k));
-                if (p[2] >= -1e-4) continue;
-                double u = f.cx - f.fx * p[0] / p[2], v = f.cy + f.fy * p[1] / p[2];
-                double du = obs.get(k)[q][0] - u, dv = obs.get(k)[q][1] - v;
-                r.add(StrictMath.hypot(du, dv));
-                if (StrictMath.hypot(du, dv) > 3) continue;
-                su += du; sv += dv; n++;
-                double x = u - f.cx, y = v - f.cy;
-                cuu += x * du; cu += x * x; cvv += y * dv; cv += y * y;
-            }
-        }
-        java.util.Collections.sort(r);
-        int m = r.size();
-        return fmt("res p25 %.2f med %.2f p75 %.2f, mean du %.3f dv %.3f, slope u %.5f v %.5f", r.get(m / 4), r.get(m / 2), r.get(3 * m / 4), su / n, sv / n, cuu / cu, cvv / cv);
-    }
-
     private static double inlierShare(List<ScanFrame> frames, double[][] rot, double[][] cen, List<double[]> pts,
             List<int[][]> tracks, List<double[][]> obs) {
         int in = 0, all = 0;
@@ -1103,12 +1078,6 @@ final class PoseRefiner {
 
     private static double[] flat(double[][] m) {
         return new double[]{m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2]};
-    }
-
-    private static double[][] mul63x33(double[][] a, double[][] b) {
-        double[][] o = new double[6][3];
-        for (int r = 0; r < 6; r++) for (int c = 0; c < 3; c++) o[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c];
-        return o;
     }
 
     private static double[][] inv3(double[][] m) {

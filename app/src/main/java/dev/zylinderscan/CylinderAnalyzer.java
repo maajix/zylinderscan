@@ -6,14 +6,14 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Measures the cylinder from a scan: screw-head centre on the faceplate (zero point, scale reference)
+ * Measures the cylinder from a scan: screw-head centre on the faceplate (zero point)
  * to the outer face of the rosette on each side, along the cylinder axis.
  * Pure Java (no android.*) so it runs in host tests.
  *
  * Pipeline: edge maps per frame; screw heads as circles grouped across frames and refined as 3D circles;
  * a coarse axis from gravity and the faceplate normal; on each side a plane sweep finds the rosette rim and
  * picks the outer face (not the door contact, not the knob); both rims are refined as 3D circles; the axis is the
- * combined rosette normal; distances are scaled by the known screw-head diameter.
+ * combined rosette normal. Distances keep ARCore's metric scale; the known screw-head diameter only checks it.
  */
 final class CylinderAnalyzer {
     /** A circle in anchor coordinates (metres, ARCore scale). */
@@ -35,9 +35,9 @@ final class CylinderAnalyzer {
 
     /**
      * Result. left/right are as seen by a person facing the faceplate with gravity up.
-     * leftMm/rightMm: screw-centre to outer face along the axis, scaled by the screw reference.
-     * arcoreLeftMm/arcoreRightMm: the same distances in raw ARCore metric scale (diagnostic).
-     * scale: millimetres per ARCore millimetre (screw reference / measured screw diameter).
+     * leftMm/rightMm: screw-centre to outer face along the axis, in ARCore's metric scale.
+     * arcoreLeftMm/arcoreRightMm, scale: the same distances and 1; from when the screw head set the scale, kept for
+     * analysis.json.
      * ok: no doubt. Otherwise failure names the doubts; leftMm/rightMm still hold every length that could be
      * computed (NaN only where nothing was found), so the app can show uncertain values instead of none.
      */
@@ -687,7 +687,6 @@ final class CylinderAnalyzer {
     static final double TAP_MAX_M = 0.008;
     /** Both fittings sit on the parallel door faces. */
     static final double MAX_FACE_ANGLE_DEG = 3;
-    /** Outer rim check: rims of the face's size from 6 to 20 mm further out, seen from frames 2 cm or more outside. */
     static boolean CAP_SEARCH = true;
     static final double CAP_FROM_MM = 3, CAP_TO_MM = 60, CAP_STEP_MM = 0.5, CAP_MAX_MM = 16, CAP_CELL_MM = 0.75;
     static final double CAP_MIN_WIDTH_MM = 22;
@@ -855,6 +854,7 @@ final class CylinderAnalyzer {
         return proj[(int) (0.95 * (proj.length - 1))] - proj[(int) (0.05 * (proj.length - 1))];
     }
 
+    /** Outer rim check: rims of the face's size from 6 to 20 mm further out, seen from frames 2 cm or more outside. */
     static final int OUTER_RIM_FROM_MM = 6;
     static final int OUTER_RIM_TO_MM = 20;
     static final double OUTER_RIM_VIEW_M = 0.02;
@@ -870,7 +870,6 @@ final class CylinderAnalyzer {
         return false;
     }
 
-    /** A plate must reach the height band above some screw where a cylinder can sit. */
     /** Rim edge strength over the strength beside the rim; see ROSETTE_MIN_CONTRAST. */
     static double rimContrast(Circle3 circle, List<ScanFrame> frames) {
         if (Native.AVAILABLE) {
@@ -924,6 +923,7 @@ final class CylinderAnalyzer {
         return s.get(s.size() / 2);
     }
 
+    /** A plate must reach the height band above some screw where a cylinder can sit. */
     private static boolean plateGated(PlateFinder.Lines pl, double[] screwB) {
         for (double b : screwB) if (pl.bHi() >= b + AXIS_ABOVE_MIN && pl.bLo() <= b + AXIS_ABOVE_MAX) return true;
         return false;

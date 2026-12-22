@@ -110,13 +110,6 @@ final class ScanArchive {
         return queued;
     }
 
-    /** Debug builds: frame time percentiles of the recording, stored in scan.json. */
-    /** The tapped lock in the anchor frame (metres) and how it was found; stored in scan.json. */
-    /**
-     * The tapped lock: method of the measured point (or "assumed"), how long the search waited, its tries
-     * (frames) and how many depth images it got.
-     */
-    /** extra: further lock keys (triangulation, per-try log), copied as they are; may be null. */
     /** Lens focus (diopters, 1/m), exposure and auto-focus state of one camera image, where the device reports them. */
     private static void putImageMetadata(JSONObject out, Frame frame) {
         ImageMetadata md;
@@ -145,6 +138,11 @@ final class ScanArchive {
         lockRefiner = refiner;
     }
 
+    /**
+     * The tapped lock in the anchor frame (metres), stored in scan.json: method of the measured point (or "assumed"), how
+     * long the search waited, its tries (frames) and how many depth images it got. extra: further lock keys
+     * (triangulation, per-try log), copied as they are; may be null.
+     */
     void setLock(float[] pointInAnchor, String method, long waitMs, int tries, int depthImages, JSONObject extra) {
         try {
             lock = new JSONObject().put("point_in_anchor_m", new JSONArray(pointInAnchor)).put("method", method)
@@ -193,6 +191,7 @@ final class ScanArchive {
         appVersion = version;
     }
 
+    /** Debug builds: frame time percentiles of the recording, stored in scan.json. */
     void setFrameTimes(JSONObject times) {
         frameTimes = times;
     }
@@ -542,6 +541,8 @@ final class ScanArchive {
             } catch (Exception e) {
                 Log.e(TAG, "Could not save scan", e);
             } finally {
+                LockRefiner refiner = lockRefiner;
+                if (refiner != null) refiner.shutdown();
                 analysisFrames.clear();
                 posedFrames = null;
                 png.end();
