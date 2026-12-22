@@ -218,7 +218,7 @@ public final class ScanActivity extends Activity implements ScanScreen.Listener 
     }
 
     /**
-     * The phone may be held in any direction (manifest: fullSensor, orientation changes handled here): the camera
+     * Portrait only, upright or upside down (manifest: sensorPortrait, orientation changes handled here): the camera
      * frames are the same, only the preview and the overlay turn. The activity, its ARCore session and a running
      * capture stay.
      */
