@@ -41,7 +41,10 @@ final class ScanArchive {
     private static final String TAG = "ZylinderScan";
     private static final int THUMB_SIDE = 192;
 
-    /** The saved history entry; overlay is null when no analysis ran or nothing could be drawn. */
+    /**
+     * The history entry; its id is null when the scan was measured but could not be saved. overlay is null when no
+     * analysis ran or nothing could be drawn.
+     */
     record Result(ScanHistory.Entry entry, Bitmap overlay) {}
 
     private final ScanHistory history;
@@ -469,9 +472,9 @@ final class ScanArchive {
     void finish(boolean complete, long durationMs, String note, Consumer<Result> finished) {
         writer.execute(() -> {
             Result result = null;
+            CylinderAnalyzer.Measurement measurement = null;
+            Bitmap overlay = null;
             try {
-                CylinderAnalyzer.Measurement measurement = null;
-                Bitmap overlay = null;
                 Bitmap thumbnail;
                 try (ZipOutputStream ignored = zip) {
                     if (failed != null) throw failed;
@@ -525,21 +528,16 @@ final class ScanArchive {
                     writeEntry("scan.json", scan.toString().getBytes(StandardCharsets.UTF_8));
                 }
                 if (frames > 0) {
-                    long now = System.currentTimeMillis();
-                    String name = "ZylinderScan-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT)
-                            .format(new Date(now)) + ".zip";
-                    // Every length the analyzer computed is kept, also with doubts (failure) or one side only.
-                    boolean measured = measurement != null
-                            && (Double.isFinite(measurement.leftMm()) || Double.isFinite(measurement.rightMm()));
-                    ScanHistory.Entry draft = new ScanHistory.Entry(null, now, name, frames, durationMs, complete,
-                            measured, measured ? measurement.leftMm() : Double.NaN,
-                            measured ? measurement.rightMm() : Double.NaN,
-                            measurement == null ? null : measurement.failure(), complete ? null : note,
-                            true, diameterMm, 0);
+                    ScanHistory.Entry draft = draft(measurement, complete, durationMs, note);
                     result = new Result(history.save(temporary, draft, overlay, thumbnail), overlay);
                 }
             } catch (Exception e) {
                 Log.e(TAG, "Could not save scan", e);
+                // The values are there, only the storage failed (e.g. it is full): show them unsaved.
+                if (measured(measurement)) {
+                    if (overlay == null) overlay = overlay(measurement);
+                    result = new Result(draft(measurement, complete, durationMs, note), overlay);
+                }
             } finally {
                 LockRefiner refiner = lockRefiner;
                 if (refiner != null) refiner.shutdown();
@@ -551,6 +549,20 @@ final class ScanArchive {
             }
         });
         writer.shutdown();
+    }
+
+    private static boolean measured(CylinderAnalyzer.Measurement m) {
+        return m != null && (Double.isFinite(m.leftMm()) || Double.isFinite(m.rightMm()));
+    }
+
+    /** The history entry before it is saved (no id). Every length is kept, also with doubts (failure) or one side only. */
+    private ScanHistory.Entry draft(CylinderAnalyzer.Measurement measurement, boolean complete, long durationMs, String note) {
+        long now = System.currentTimeMillis();
+        String name = "ZylinderScan-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date(now)) + ".zip";
+        boolean measured = measured(measurement);
+        return new ScanHistory.Entry(null, now, name, frames, durationMs, complete, measured,
+                measured ? measurement.leftMm() : Double.NaN, measured ? measurement.rightMm() : Double.NaN,
+                measurement == null ? null : measurement.failure(), complete ? null : note, true, diameterMm, 0);
     }
 
     /** Drops the capture: no analysis, no ZIP, no history entry (a new tap restarts the recording). */
