@@ -101,9 +101,8 @@ static inline int32_t cell_of(double x, double min) {
 
 typedef struct {
     size_t cells, layers;
-    void *acc;          // uint16_t or uint32_t [layers * cells]
-    int wide;
-    int32_t *best, *bestR, *box;
+    uint16_t *acc;      // votes [layers * cells]
+    int32_t *best, *box;
 } Scratch;
 
 static pthread_key_t scratch_key;
@@ -114,167 +113,205 @@ static void scratch_free(void *p) {
     if (!s) return;
     free(s->acc);
     free(s->best);
-    free(s->bestR);
     free(s->box);
     free(s);
 }
 
 static void scratch_init(void) { pthread_key_create(&scratch_key, scratch_free); }
 
-static Scratch *scratch_get(size_t cells, size_t layers, int wide) {
+static Scratch *scratch_get(size_t cells, size_t layers) {
     pthread_once(&scratch_once, scratch_init);
     Scratch *s = (Scratch *) pthread_getspecific(scratch_key);
-    if (s && s->cells == cells && s->layers == layers && s->wide == wide) return s;
+    if (s && s->cells == cells && s->layers == layers) return s;
     scratch_free(s);
+    pthread_setspecific(scratch_key, NULL);
     s = (Scratch *) calloc(1, sizeof(Scratch));
     if (!s) return NULL;
     s->cells = cells;
     s->layers = layers;
-    s->wide = wide;
-    s->acc = malloc(cells * layers * (wide ? 4 : 2));
+    s->acc = (uint16_t *) malloc(cells * layers * sizeof(uint16_t));
     s->best = (int32_t *) malloc(cells * 4);
-    s->bestR = (int32_t *) malloc(cells * 4);
     s->box = (int32_t *) calloc(cells, 4);
-    if (!s->acc || !s->best || !s->bestR || !s->box) {
+    if (!s->acc || !s->best || !s->box) {
         scratch_free(s);
-        pthread_setspecific(scratch_key, NULL);
         return NULL;
     }
     pthread_setspecific(scratch_key, s);
     return s;
 }
 
-// Fixed point for the vote cells: 23 fraction bits; quotients of cells near the grid stay far below 2^8.
-#define FX_BITS 23
-#define FX_MASK ((1 << FX_BITS) - 1)
-// A cell index from the fixed-point quotient is only trusted further than FX_NEAR units (7.6e-6 cells) from a cell
-// border; the approximation is within 22 units of the correctly rounded quotient (see vote_plane).
+// Fixed point for the vote cells: 22 fraction bits, so quotients up to 2^9 cells fit an int32.
+#define FX_BITS 22
+#define FX_ONE (1 << FX_BITS)
+#define FX_MASK (FX_ONE - 1)
+// A cell index from the fixed-point quotient is only trusted further than FX_NEAR units (1.5e-5 cells) from a cell
+// border; the approximation is within 32 units of the correctly rounded quotient (see vote_plane).
 #define FX_NEAR 64
+// A centre further than this many cells outside the grid cannot vote: the largest radius is 42 mm = 28 cells.
+#define REACH 30
+#define LINE 6
+#define DIR 3
 
-static inline void bump(void *acc, int wide, size_t idx) {
-    if (wide) ((uint32_t *) acc)[idx]++;
-    else ((uint16_t *) acc)[idx]++;
+// What the votes of a row have in common on every plane. A row's edge point moves along a straight line with s and its
+// normal keeps its direction, so both are worked out once per row and not once per row and plane.
+// lines: {on, qb at s = 0, qb per mm, the same for qc, smallest |s - on|}, q in cells; dirs: {sign, normal b, normal c}
+// in fixed point per mm radius. sign: that of s - on for which both rays meet the plane; 0: never; 2: always exact.
+static void votes_prep(const double *rows, int nRows, double *lines, int32_t *dirs) {
+    for (int k = 0; k < nRows; k++) {
+        const double *o = rows + (size_t) ROW * k;
+        double *q = lines + (size_t) LINE * k;
+        int32_t *w = dirs + (size_t) DIR * k;
+        double sb = o[4] / o[3], sc = o[5] / o[3], db = o[7] / o[6] - sb, dc = o[8] / o[6] - sc;
+        double dl = sqrt(db * db + dc * dc);
+        memset(q, 0, LINE * sizeof(double));
+        w[0] = 2;
+        w[1] = w[2] = 0;
+        if ((o[3] > 0 && o[6] < 0) || (o[3] < 0 && o[6] > 0)) {
+            w[0] = 0;
+            continue;
+        }
+        if (!(o[3] * o[6] > 0 && dl > 1e-5 && fabs(sb) < 1e3 && fabs(sc) < 1e3
+                && fabs(o[0]) < 4096 && fabs(o[1]) < 4096 && fabs(o[2]) < 4096)) continue;
+        double sg = o[3] > 0 ? 1.0 : -1.0, f = sg / dl * (2.0 / 3.0) * (double) FX_ONE;
+        q[0] = o[0];
+        q[1] = (o[1] - o[0] * sb - B_MIN) * (2.0 / 3.0);
+        q[2] = sb * (2.0 / 3.0);
+        q[3] = (o[2] - o[0] * sc - C_MIN) * (2.0 / 3.0);
+        q[4] = sc * (2.0 / 3.0);
+        q[5] = 1e-4 / dl;
+        w[0] = o[3] > 0 ? 1 : -1;
+        w[1] = (int32_t) lrint(-dc * f);
+        w[2] = (int32_t) lrint(db * f);
+    }
 }
 
-// The half row's votes exactly as the Java loop computes them.
-static void votes_exact(double b, double c, double ub, double uc, double sg, int nb, int nc, int nr, void *acc, int wide) {
+// The votes of one row in direction sg exactly as the Java loop computes them.
+static void votes_exact(double s, const double *o, double sg, int nb, int nc, int nr, uint16_t *acc) {
+    double t = (s - o[0]) / o[3];
+    if (t <= 0) return;
+    double b = o[1] + t * o[4], c = o[2] + t * o[5];
+    double t2 = (s - o[0]) / o[6];
+    if (t2 <= 0) return;
+    double b2 = o[1] + t2 * o[7], c2 = o[2] + t2 * o[8];
+    double tb = b2 - b, tc = c2 - c, tl = fd_hypot(tb, tc);
+    if (tl < 1e-9) return;
+    double ub = -tc / tl, uc = tb / tl;
     size_t cells = (size_t) nb * nc;
     for (int ri = 0; ri < nr; ri++) {
         double r = sg * (double) (R_MIN + ri);
         int32_t i = cell_of(b + r * ub, B_MIN), j = cell_of(c + r * uc, C_MIN);
         if (i < 0 || j < 0 || i >= nb || j >= nc) continue;
-        bump(acc, wide, (size_t) ri * cells + (size_t) i * nc + j);
+        acc[(size_t) ri * cells + (size_t) i * nc + j]++;
     }
 }
 
-// Votes of all rows on the plane at s into acc (uint16 counts, or uint32 when wide); best radius per cell into
-// best/bestR. Counts do not depend on the order of the votes.
+// Votes of all rows on the plane at s into acc; per cell the best count over the radii (each with its two neighbours)
+// into best. Counts do not depend on the order of the votes. Returns 0 when a count could pass 16 bits.
 //
 // Java computes per vote q = fl(fl(fl(b + fl(r * ub)) + 150) / 1.5) and takes floor(q). Here q is approximated in
-// fixed point as A + r * K with A = round((b + 150) * 2/3 * 2^23), K = round(ub * 2/3 * 2^23): rounding A and K is
-// at most 0.5 + 42 * 0.5 units of 2^-23, and the double steps (|q| < 256) add less than 0.01 unit, so the approximation
-// is within 22 units of q. Where it lies further than FX_NEAR units from every integer, both have the same floor;
-// otherwise the half row is recomputed exactly.
-static void vote_plane(double s, const double *rows, int nRows, int nb, int nc, int nr, void *acc, int wide,
-        int32_t *best, int32_t *bestR) {
+// fixed point as A + r * K, A from the row's line at s, K its rounded normal. In units of 2^-22 cells: rounding A and K
+// is at most 0.5 + 42 * 0.5; the normal is within 1e-7 of Java's (the row's line at least 1e-4 mm long, positions below
+// 4 m, slopes below 1000), which is 10 units at 42 mm; A adds less than 0.1. So the approximation is within 32 units of
+// q. Where it lies further than FX_NEAR units from every integer, both have the same floor; otherwise the row's votes
+// in that direction are computed exactly.
+static int vote_plane(double s, const double *rows, int nRows, const double *lines, const int32_t *dirs, int nb, int nc,
+        int nr, uint16_t *acc, int32_t *best) {
     size_t cells = (size_t) nb * nc;
-    memset(acc, 0, cells * nr * (wide ? 4 : 2));
-    int fixedOk = nb < 200 + 40 && nc < 200 + 40 && nr <= 64;
+    memset(acc, 0, cells * nr * sizeof(uint16_t));
+    const int32_t endB = nb << FX_BITS, endC = nc << FX_BITS, margin = 1 << 12;
+    uint32_t idx[64];
     int32_t ib[64], ic[64];
+    // A row adds at most one vote to a count: its two directions vote on opposite sides of the edge point.
+    int check = 65535;
     for (int k = 0; k < nRows; k++) {
-        const double *o = rows + (size_t) ROW * k;
-        double t = (s - o[0]) / o[3];
-        if (t <= 0) continue;
-        double b = o[1] + t * o[4], c = o[2] + t * o[5];
-        double t2 = (s - o[0]) / o[6];
-        if (t2 <= 0) continue;
-        double b2 = o[1] + t2 * o[7], c2 = o[2] + t2 * o[8];
-        double tb = b2 - b, tc = c2 - c, tl = fd_hypot(tb, tc);
-        if (tl < 1e-9) continue;
-        double ub = -tc / tl, uc = tb / tl;
-        double ab = (b - B_MIN) * (2.0 / 3.0), ac = (c - C_MIN) * (2.0 / 3.0);
-        for (int h = 0; h < 2; h++) {
-            double sg = h == 0 ? -1.0 : 1.0;
-            double kb = sg * ub * (2.0 / 3.0), kc = sg * uc * (2.0 / 3.0);
-            double r0 = (double) R_MIN, r1 = (double) (R_MIN + nr - 1);
-            double qb0 = ab + r0 * kb, qb1 = ab + r1 * kb, qc0 = ac + r0 * kc, qc1 = ac + r1 * kc;
-            if (!(fabs(qb0) < 1e7 && fabs(qb1) < 1e7 && fabs(qc0) < 1e7 && fabs(qc1) < 1e7) || !fixedOk) {
-                votes_exact(b, c, ub, uc, sg, nb, nc, nr, acc, wide);   // NaN or far off: rare
-                continue;
-            }
-            double bl = qb0 < qb1 ? qb0 : qb1, bh = qb0 < qb1 ? qb1 : qb0;
-            double cl = qc0 < qc1 ? qc0 : qc1, ch = qc0 < qc1 ? qc1 : qc0;
-            // q is linear in r up to 1e-6 cells here: a margin of 1e-3 cells decides all votes at once.
-            if (bh < -1e-3 || bl > nb + 1e-3 || ch < -1e-3 || cl > nc + 1e-3) continue;
-            int inside = bl > 1e-3 && bh < nb - 1e-3 && cl > 1e-3 && ch < nc - 1e-3;
-            if (bl < -16 || bh > nb + 16 || cl < -16 || ch > nc + 16) {
-                votes_exact(b, c, ub, uc, sg, nb, nc, nr, acc, wide);
-                continue;
-            }
-            int32_t Ab = (int32_t) llrint(ab * (double) (1 << FX_BITS)), Kb = (int32_t) llrint(kb * (double) (1 << FX_BITS));
-            int32_t Ac = (int32_t) llrint(ac * (double) (1 << FX_BITS)), Kc = (int32_t) llrint(kc * (double) (1 << FX_BITS));
-            int32_t near = 0;
-            for (int ri = 0; ri < nr; ri++) {
-                int32_t r = R_MIN + ri;
-                int32_t qb = Ab + r * Kb, qc = Ac + r * Kc;
-                near |= (((qb + FX_NEAR) & FX_MASK) < 2 * FX_NEAR) | (((qc + FX_NEAR) & FX_MASK) < 2 * FX_NEAR);
-                ib[ri] = qb >> FX_BITS;
-                ic[ri] = qc >> FX_BITS;
-            }
-            if (near) {
-                votes_exact(b, c, ub, uc, sg, nb, nc, nr, acc, wide);
-                continue;
-            }
+        if (k == check) {
+            uint16_t most = 0;
+            for (size_t i = 0; i < cells * nr; i++) most = acc[i] > most ? acc[i] : most;
+            if (most > 60000) return 0;
+            check = k + (65535 - most);
+        }
+        const double *o = rows + (size_t) ROW * k, *q = lines + (size_t) LINE * k;
+        const int32_t *w = dirs + (size_t) DIR * k;
+        if (w[0] == 0) continue;
+        double ds = s - q[0];
+        if (w[0] == 2 || fabs(ds) < q[5]) {
+            votes_exact(s, o, -1.0, nb, nc, nr, acc);
+            votes_exact(s, o, 1.0, nb, nc, nr, acc);
+            continue;
+        }
+        if (ds * (double) w[0] < 0) continue;
+        double ab = q[1] + s * q[2], ac = q[3] + s * q[4];
+        if (!(ab > -REACH && ab < nb + REACH && ac > -REACH && ac < nc + REACH)) continue;
+        int32_t Ab = (int32_t) (ab * (double) FX_ONE + (ab < 0 ? -0.5 : 0.5));
+        int32_t Ac = (int32_t) (ac * (double) FX_ONE + (ac < 0 ? -0.5 : 0.5));
+        for (int h = -1; h <= 1; h += 2) {
+            int32_t Kb = h * w[1], Kc = h * w[2];
+            int32_t b0 = Ab + R_MIN * Kb, b1 = b0 + (nr - 1) * Kb, c0 = Ac + R_MIN * Kc, c1 = c0 + (nr - 1) * Kc;
+            int32_t bl = b0 < b1 ? b0 : b1, bh = b0 < b1 ? b1 : b0, cl = c0 < c1 ? c0 : c1, ch = c0 < c1 ? c1 : c0;
+            // q is linear in r: the end radii decide for all of them.
+            if (bh < -margin || bl > endB + margin || ch < -margin || cl > endC + margin) continue;
+            int inside = bl > margin && bh < endB - margin && cl > margin && ch < endC - margin;
+            uint32_t near = 0;
             if (inside) {
-                if (wide) {
-                    uint32_t *a = (uint32_t *) acc;
-                    for (int ri = 0; ri < nr; ri++) a[(size_t) ri * cells + (size_t) ib[ri] * nc + ic[ri]]++;
-                } else {
-                    uint16_t *a = (uint16_t *) acc;
-                    for (int ri = 0; ri < nr; ri++) a[(size_t) ri * cells + (size_t) ib[ri] * nc + ic[ri]]++;
+                for (int ri = 0; ri < nr; ri++) {
+                    int32_t qb = b0 + ri * Kb, qc = c0 + ri * Kc;
+                    near |= (uint32_t) (((qb + FX_NEAR) & FX_MASK) < 2 * FX_NEAR) | (uint32_t) (((qc + FX_NEAR) & FX_MASK) < 2 * FX_NEAR);
+                    idx[ri] = (uint32_t) ri * (uint32_t) cells + (uint32_t) (qb >> FX_BITS) * (uint32_t) nc + (uint32_t) (qc >> FX_BITS);
                 }
+                if (!near) for (int ri = 0; ri < nr; ri++) acc[idx[ri]]++;
             } else {
                 for (int ri = 0; ri < nr; ri++) {
-                    if ((uint32_t) ib[ri] >= (uint32_t) nb || (uint32_t) ic[ri] >= (uint32_t) nc) continue;
-                    bump(acc, wide, (size_t) ri * cells + (size_t) ib[ri] * nc + ic[ri]);
+                    int32_t qb = b0 + ri * Kb, qc = c0 + ri * Kc;
+                    near |= (uint32_t) (((qb + FX_NEAR) & FX_MASK) < 2 * FX_NEAR) | (uint32_t) (((qc + FX_NEAR) & FX_MASK) < 2 * FX_NEAR);
+                    ib[ri] = qb >> FX_BITS;
+                    ic[ri] = qc >> FX_BITS;
+                }
+                if (!near) {
+                    for (int ri = 0; ri < nr; ri++) {
+                        if ((uint32_t) ib[ri] >= (uint32_t) nb || (uint32_t) ic[ri] >= (uint32_t) nc) continue;
+                        acc[(size_t) ri * cells + (size_t) ib[ri] * nc + ic[ri]]++;
+                    }
                 }
             }
+            if (near) votes_exact(s, o, (double) h, nb, nc, nr, acc);
         }
     }
     memset(best, 0, cells * 4);
-    memset(bestR, 0, cells * 4);
     for (int ri = 0; ri < nr; ri++) {
-        size_t base = (size_t) ri * cells;
-        for (size_t cell = 0; cell < cells; cell++) {
-            int32_t v;
-            if (wide) {
-                const uint32_t *a = (const uint32_t *) acc;
-                v = (int32_t) a[base + cell];
-                if (ri > 0) v += (int32_t) a[base - cells + cell];
-                if (ri < nr - 1) v += (int32_t) a[base + cells + cell];
-            } else {
-                const uint16_t *a = (const uint16_t *) acc;
-                v = (int32_t) a[base + cell];
-                if (ri > 0) v += (int32_t) a[base - cells + cell];
-                if (ri < nr - 1) v += (int32_t) a[base + cells + cell];
-            }
-            if (v > best[cell]) {
-                best[cell] = v;
-                bestR[cell] = ri;
-            }
+        const uint16_t *a = acc + (size_t) ri * cells;
+        const uint16_t *lo = ri > 0 ? a - cells : NULL, *hi = ri < nr - 1 ? a + cells : NULL;
+        if (lo && hi) {
+            for (size_t i = 0; i < cells; i++) { int32_t v = (int32_t) a[i] + lo[i] + hi[i]; best[i] = v > best[i] ? v : best[i]; }
+        } else {
+            const uint16_t *n = lo ? lo : hi;
+            for (size_t i = 0; i < cells; i++) { int32_t v = (int32_t) a[i] + (n ? n[i] : 0); best[i] = v > best[i] ? v : best[i]; }
         }
     }
+    return 1;
+}
+
+// The first radius bin whose smoothed count is the cell's best (0 for a cell without votes).
+static int best_radius(const uint16_t *acc, size_t cells, int nr, size_t cell, int32_t best) {
+    for (int ri = 0; ri < nr && best > 0; ri++) {
+        const uint16_t *a = acc + (size_t) ri * cells + cell;
+        int32_t v = a[0];
+        if (ri > 0) v += *(a - cells);
+        if (ri < nr - 1) v += *(a + cells);
+        if (v == best) return ri;
+    }
+    return 0;
 }
 
 // Returns the number of peaks written to out as {b, c, r, score} (at most 5, strongest first, ties in cell order),
-// or with maxOnly the strongest peak's score (0 without one) in out[0] and 1. Returns -1 when memory ran out.
-static int votes_at(double s, const double *rows, int nRows, int nb, int nc, int nr, int maxOnly, double *out) {
+// or with maxOnly the strongest peak's score (0 without one) in out[0] and 1. Returns -1 when memory ran out or a count
+// could overflow (the caller then uses the Java loop).
+static int votes_at(double s, const double *rows, int nRows, const double *lines, const int32_t *dirs, int nb, int nc,
+        int nr, int maxOnly, double *out) {
     size_t cells = (size_t) nb * nc;
-    int wide = nRows >= 65535;
-    Scratch *sc = scratch_get(cells, (size_t) nr, wide);
+    Scratch *sc = scratch_get(cells, (size_t) nr);
     if (!sc) return -1;
-    int32_t *best = sc->best, *bestR = sc->bestR, *box = sc->box;
-    vote_plane(s, rows, nRows, nb, nc, nr, sc->acc, wide, best, bestR);
+    int32_t *best = sc->best, *box = sc->box;
+    if (!vote_plane(s, rows, nRows, lines, dirs, nb, nc, nr, sc->acc, best)) return -1;
     int32_t top = 0;
     for (int ib = 1; ib < nb - 1; ib++) {
         for (int ic = 1; ic < nc - 1; ic++) {
@@ -328,7 +365,7 @@ static int votes_at(double s, const double *rows, int nRows, int nb, int nc, int
             for (int m = last; m > at; m--) memcpy(pk[m], pk[m - 1], sizeof(pk[0]));
             pk[at][0] = b;
             pk[at][1] = c;
-            pk[at][2] = (double) (R_MIN + bestR[ib * nc + ic]);
+            pk[at][2] = (double) (R_MIN + best_radius(sc->acc, cells, nr, (size_t) ib * nc + ic, best[ib * nc + ic]));
             pk[at][3] = score;
             if (count < 5) count++;
         }
@@ -337,15 +374,31 @@ static int votes_at(double s, const double *rows, int nRows, int nb, int nc, int
     return count;
 }
 
-JNIEXPORT jint JNICALL Java_dev_zylinderscan_Native_votes(JNIEnv *env, jclass cls, jdouble s, jdoubleArray jrows,
-        jint nRows, jint nb, jint nc, jint nr, jboolean maxOnly, jdoubleArray jout) {
+JNIEXPORT jint JNICALL Java_dev_zylinderscan_Native_votesPrep(JNIEnv *env, jclass cls, jdoubleArray jrows, jint nRows,
+        jdoubleArray jlines, jintArray jdirs) {
     (void) cls;
-    if (nr > 64 || nb < 3 || nc < 3) return -1;
+    double *rows = (double *) (*env)->GetPrimitiveArrayCritical(env, jrows, NULL);
+    double *lines = rows ? (double *) (*env)->GetPrimitiveArrayCritical(env, jlines, NULL) : NULL;
+    int32_t *dirs = lines ? (int32_t *) (*env)->GetPrimitiveArrayCritical(env, jdirs, NULL) : NULL;
+    if (dirs) votes_prep(rows, nRows, lines, dirs);
+    if (dirs) (*env)->ReleasePrimitiveArrayCritical(env, jdirs, dirs, 0);
+    if (lines) (*env)->ReleasePrimitiveArrayCritical(env, jlines, lines, 0);
+    if (rows) (*env)->ReleasePrimitiveArrayCritical(env, jrows, rows, JNI_ABORT);
+    return dirs ? 0 : -1;
+}
+
+JNIEXPORT jint JNICALL Java_dev_zylinderscan_Native_votes(JNIEnv *env, jclass cls, jdouble s, jdoubleArray jrows,
+        jint nRows, jdoubleArray jlines, jintArray jdirs, jint nb, jint nc, jint nr, jboolean maxOnly, jdoubleArray jout) {
+    (void) cls;
+    if (nr < 1 || nr > 64 || nb < 3 || nc < 3 || nb > 400 || nc > 400) return -1;
     double out[20];
     double *rows = (double *) (*env)->GetPrimitiveArrayCritical(env, jrows, NULL);
-    if (!rows) return -1;
-    int n = votes_at(s, rows, nRows, nb, nc, nr, maxOnly, out);
-    (*env)->ReleasePrimitiveArrayCritical(env, jrows, rows, JNI_ABORT);
+    double *lines = rows ? (double *) (*env)->GetPrimitiveArrayCritical(env, jlines, NULL) : NULL;
+    int32_t *dirs = lines ? (int32_t *) (*env)->GetPrimitiveArrayCritical(env, jdirs, NULL) : NULL;
+    int n = dirs ? votes_at(s, rows, nRows, lines, dirs, nb, nc, nr, maxOnly, out) : -1;
+    if (dirs) (*env)->ReleasePrimitiveArrayCritical(env, jdirs, dirs, JNI_ABORT);
+    if (lines) (*env)->ReleasePrimitiveArrayCritical(env, jlines, lines, JNI_ABORT);
+    if (rows) (*env)->ReleasePrimitiveArrayCritical(env, jrows, rows, JNI_ABORT);
     if (n > 0) (*env)->SetDoubleArrayRegion(env, jout, 0, maxOnly ? 1 : 4 * n, out);
     return n;
 }

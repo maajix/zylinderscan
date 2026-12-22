@@ -24,9 +24,14 @@ final class Native {
 
     /**
      * RosetteFinder.votesAt on the plane at s. Writes {b, c, r, score} per peak (at most 5, strongest first) and returns
-     * their count; with maxOnly writes the strongest peak's score (0 without one) and returns 1; -1 when out of memory.
+     * their count; with maxOnly writes the strongest peak's score (0 without one) and returns 1; -1 when out of memory
+     * or when a vote count could pass 16 bits. lines, dirs: from votesPrep.
      */
-    static native int votes(double s, double[] rows, int nRows, int nb, int nc, int nr, boolean maxOnly, double[] out);
+    static native int votes(double s, double[] rows, int nRows, double[] lines, int[] dirs, int nb, int nc, int nr,
+            boolean maxOnly, double[] out);
+
+    /** What votes() needs of each row on every plane, once per sweep: 6 lines and 3 dirs per row. -1 when out of memory. */
+    static native int votesPrep(double[] rows, int nRows, double[] lines, int[] dirs);
 
     /**
      * The sweep rows of one frame (RosetteFinder.rows): p = {cx, cy, fx, fy, rotation[9], n0[3], up0[3], m0[3], on, ob,
