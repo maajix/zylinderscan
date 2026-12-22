@@ -62,7 +62,7 @@ final class RosetteFinder {
         int steps = (int) Math.round((S_MAX - S_MIN) / S_STEP) + 1;
         // Sweep positions are independent: run them in parallel, each thread with its own accumulator.
         List<List<Peak>> perStep = java.util.stream.IntStream.range(0, steps).parallel()
-                .mapToObj(k -> votes(side * (S_MIN + k * S_STEP), rows.data, rows.count, nb, nc, nr))
+                .mapToObj(k -> votes(side * (S_MIN + k * S_STEP), rows, nb, nc, nr))
                 .collect(java.util.stream.Collectors.toList());
         List<Peak> peaks = new ArrayList<>();
         for (List<Peak> l : perStep) peaks.addAll(l);
@@ -85,7 +85,7 @@ final class RosetteFinder {
         java.util.stream.IntStream.range(0, steps).parallel().forEach(k -> {
             double s = side * (S_MIN + k * S_STEP);
             double[] out = new double[20];
-            if (Native.votes(s, rows.data, rows.count, nb, nc, nr, true, out) == 1) {
+            if (rows.lines != null && Native.votes(s, rows.data, rows.count, rows.lines, rows.dirs, nb, nc, nr, true, out) == 1) {
                 top[k] = out[0];
             } else {
                 for (Peak p : votesAt(s, rows.data, rows.count, nb, nc, nr)) top[k] = Math.max(top[k], p.score());
@@ -96,19 +96,29 @@ final class RosetteFinder {
         return best;
     }
 
-    private record Rows(double[] data, int count) {}
+    /** Sweep rows; lines and dirs: what Native.votes reuses on every plane (null without native code). */
+    private record Rows(double[] data, int count, double[] lines, int[] dirs) {
+        static Rows of(double[] data, int count) {
+            if (Native.AVAILABLE) {
+                double[] lines = new double[6 * count];
+                int[] dirs = new int[3 * count];
+                if (Native.votesPrep(data, count, lines, dirs) == 0) return new Rows(data, count, lines, dirs);
+            }
+            return new Rows(data, count, null, null);
+        }
+    }
 
-    private static List<Peak> votes(double s, double[] rows, int nRows, int nb, int nc, int nr) {
-        if (Native.AVAILABLE) {
+    private static List<Peak> votes(double s, Rows rows, int nb, int nc, int nr) {
+        if (rows.lines != null) {
             double[] out = new double[20];
-            int n = Native.votes(s, rows, nRows, nb, nc, nr, false, out);
+            int n = Native.votes(s, rows.data, rows.count, rows.lines, rows.dirs, nb, nc, nr, false, out);
             if (n >= 0) {
                 List<Peak> here = new ArrayList<>(n);
                 for (int i = 0; i < n; i++) here.add(new Peak(s, out[4 * i], out[4 * i + 1], out[4 * i + 2], out[4 * i + 3]));
                 return here;
             }
         }
-        return votesAt(s, rows, nRows, nb, nc, nr);
+        return votesAt(s, rows.data, rows.count, nb, nc, nr);
     }
 
     private static Rows rows(List<ScanFrame> frames, List<EdgeMap> edges, List<Integer> use,
@@ -209,7 +219,7 @@ final class RosetteFinder {
                 rows[o + 8] = d0 * ma + d1 * mb + d2 * mc;
             }
         }
-        return new Rows(rows, nRows);
+        return Rows.of(rows, nRows);
     }
 
     /** Per thread: votes [radius][cell], best vote and radius per cell, 3x3 box; reused over the sweep positions. */
