@@ -271,13 +271,13 @@ final class ScanScreen {
             // The assignment is part of the saved scan.
             if (entry != null) {
                 entry = entry.withInnerLeft(innerLeft);
-                history.update(entry);
+                if (entry.id() != null) history.update(entry);
             }
         });
         find(R.id.new_scan).setOnClickListener(view -> listener.onNewScan());
         find(R.id.sheet_delete).setOnClickListener(view -> deleteShownEntry());
         find(R.id.share).setOnClickListener(view -> listener.onShare(
-                entry == null || history.store() == null ? null : history.store().shareUri(entry)));
+                entry == null || entry.id() == null || history.store() == null ? null : history.store().shareUri(entry)));
         control.setOnClickListener(view -> openControlImage());
         controlWide.setOnClickListener(view -> openControlImage());
         control.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> control.post(this::fitControl));
@@ -468,7 +468,10 @@ final class ScanScreen {
         analysisDrawing.showPending(screwLabel(screwMm));
     }
 
-    /** A saved scan, just finished or opened from the history (then Back returns to the list). */
+    /**
+     * A scan, just finished or opened from the history (then Back returns to the list). Without an id it could not be
+     * saved: its values are shown with that note, and there is nothing to share or delete.
+     */
     void showEntry(ScanHistory.Entry e, Bitmap overlay, boolean openedFromHistory) {
         mode = Mode.RESULT;
         fromHistory = openedFromHistory;
@@ -516,11 +519,19 @@ final class ScanScreen {
             drawing.setContentDescription(str(R.string.drawing_description_empty));
             tableTotal.setText("–");
         }
+        boolean saved = e.id() != null;
+        if (!saved) {
+            String notSaved = str(R.string.result_not_saved);
+            sheetMessage.setText(sheetMessage.getVisibility() == View.VISIBLE ? notSaved + " " + sheetMessage.getText() : notSaved);
+            sheetMessage.setVisibility(View.VISIBLE);
+        }
+        find(R.id.share).setVisibility(saved ? View.VISIBLE : View.INVISIBLE);
+        find(R.id.sheet_delete).setVisibility(saved ? View.VISIBLE : View.INVISIBLE);
         swap.setVisibility(valid ? View.VISIBLE : View.GONE);
         tableCapture.setText(framesTime);
         tableDate.setText(new SimpleDateFormat("dd.MM.yyyy", Locale.GERMANY).format(new Date(e.createdAt())));
         viewerImage.setImageBitmap(overlay);
-        viewerSaved.setText(activity.getString(R.string.saved, e.name()));
+        viewerSaved.setText(saved ? activity.getString(R.string.saved, e.name()) : str(R.string.result_not_saved));
         showControl(overlay != null);
         // New values in cells of the same width: the table layout does not change, so fit again here.
         if (tableFit != null) sheetScroll.post(tableFit);

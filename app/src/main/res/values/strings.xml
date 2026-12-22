@@ -127,6 +127,7 @@
     <string name="overview_legend">Gelb Schraube · Grün links (L) · Magenta rechts (R)</string>
     <string name="result_failed">Keine Messung möglich. %1$s</string>
     <string name="result_uncertain">Werte unsicher, bitte nachmessen. %1$s</string>
+    <string name="result_not_saved">Der Scan wurde nicht gespeichert (Speicher voll?). Notiere die Werte jetzt.</string>
     <string name="result_no_values">Die Auswertung ergab keine gültigen Werte.</string>
     <string name="result_stopped">Aufnahme gestoppt, bevor der Schwenk vollständig war.</string>
     <string name="result_incomplete">Schwenk nicht vollständig.</string>

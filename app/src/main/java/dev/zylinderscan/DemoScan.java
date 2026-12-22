@@ -112,6 +112,9 @@ final class DemoScan {
             case "analysing" -> screen.showAnalysing(DEMO_FRAMES);
             case "result" -> showResult(true);
             case "failure" -> showResult(false);
+            // Measured, but the storage was full.
+            case "unsaved" -> screen.showEntry(entry(null, System.currentTimeMillis(), DEMO_FRAMES, DEMO_SWEEP_MS, true, 30.4, 35.2,
+                    null, null, true, 0), overlay(), false);
             case "partial" -> showStopped(5_200, 21);
             case "control" -> {
                 showResult(true);
